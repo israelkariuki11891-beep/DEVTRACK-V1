@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — DevTrack Studio{% endblock %}
+
+{% block content %}
+<header class="page-header">
+    <div>
+        <span class="page-eyebrow">COMMAND OVERVIEW</span>
+        <h1>Welcome back, {{ user.display_name }}</h1>
+    </div>
+    <div class="header-actions">
+        <a href="{{ url_for('projects_page') }}" class="btn-secondary">Manage Projects</a>
+        <a href="{{ url_for('editor_page') }}" class="btn-primary">Open Code Studio →</a>
+    </div>
+</header>
+
+<section class="kpi-grid">
+    <div class="kpi-card">
+        <span class="kpi-label">ACTIVE WORKSPACES</span>
+        <strong class="kpi-value" id="kpi-projects">0</strong>
+        <span class="kpi-sub">Mounted local directories</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">OVERALL VELOCITY</span>
+        <strong class="kpi-value accent-text" id="kpi-velocity">0%</strong>
+        <span class="kpi-sub" id="kpi-ratio">0 of 0 tasks shipped</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">OPEN QUEUE</span>
+        <strong class="kpi-value" id="kpi-open">0</strong>
+        <span class="kpi-sub">Tasks remaining across projects</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">SHIPPED TASKS</span>
+        <strong class="kpi-value success-text" id="kpi-done">0</strong>
+        <span class="kpi-sub">Completed milestones</span>
+    </div>
+</section>
+
+<div class="dashboard-split">
+    <section class="surface-card">
+        <div class="card-head">
+            <h2>Active Workspaces</h2>
+            <a href="{{ url_for('projects_page') }}" class="text-link">+ New Workspace</a>
+        </div>
+        <div id="dash-projects-grid" class="dash-projects-grid"></div>
+    </section>
+
+    <section class="surface-card">
+        <div class="card-head">
+            <h2>Priority Focus Queue</h2>
+            <span class="mono-muted">Top Open Tasks</span>
+        </div>
+        <ul id="dash-priority-tasks" class="clean-task-list"></ul>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function loadDashboard() {
+    const [projRes, tasksRes] = await Promise.all([
+        fetch("/api/projects"),
+        fetch("/api/tasks/overview"),
+    ]);
+    const projects = await projRes.json();
+    const openTasks = await tasksRes.json();
+
+    let total = 0;
+    let done = 0;
+    projects.forEach((p) => {
+        total += p.total_tasks;
+        done += p.completed_tasks;
+    });
+
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    document.getElementById("kpi-projects").textContent = projects.length;
+    document.getElementById("kpi-velocity").textContent = `${pct}%`;
+    document.getElementById("kpi-ratio").textContent = `${done} of ${total} tasks shipped`;
+    document.getElementById("kpi-open").textContent = total - done;
+    document.getElementById("kpi-done").textContent = done;
+
+    const grid = document.getElementById("dash-projects-grid");
+    grid.innerHTML = projects.length
+        ? ""
+        : `<p class="mono-muted">No workspaces yet. Head to <strong>My Projects</strong> to create one.</p>`;
+
+    projects.forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "dash-proj-card";
+        card.innerHTML = `
+            <div class="dash-proj-top">
+                <div class="proj-badge-row">
+                    <span class="color-dot" style="background:${p.color}"></span>
+                    <strong>${p.name}</strong>
+                </div>
+                <span class="cat-pill">${p.category}</span>
+            </div>
+            <p class="mono-path">${p.root_path}</p>
+            <div class="bar-track">
+                <div class="bar-fill" style="width:${p.completion_pct}%; background:${p.color}"></div>
+            </div>
+            <div class="dash-proj-footer">
+                <span>${p.completed_tasks}/${p.total_tasks} tasks (${p.completion_pct}%)</span>
+                <div class="dash-proj-links">
+                    <a href="/projects?id=${p.id}">Tasks</a>
+                    <a href="/editor?id=${p.id}" class="accent-link">Code →</a>
+                </div>
+            </div>
+        `;
+        grid.appendChild(card);
+    });
+
+    const taskList = document.getElementById("dash-priority-tasks");
+    taskList.innerHTML = openTasks.length
+        ? ""
+        : `<li class="mono-muted">All caught up — zero open tasks!</li>`;
+
+    openTasks.forEach((t) => {
+        const li = document.createElement("li");
+        li.className = "clean-task-row";
+        li.innerHTML = `
+            <div class="task-row-left">
+                <span class="color-dot" style="background:${t.project_color}"></span>
+                <div>
+                    <span class="task-name">${t.title}</span>
+                    <span class="task-proj-sub">${t.project_name}</span>
+                </div>
+            </div>
+            <span class="prio-badge prio-${t.priority}">${t.priority}</span>
+        `;
+        taskList.appendChild(li);
+    });
+}
+loadDashboard();
+</script>
+{% endblock %}

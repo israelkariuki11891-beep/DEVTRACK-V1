@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Settings — DevTrack Studio{% endblock %}
+
+{% block content %}
+<header class="page-header">
+    <div>
+        <span class="page-eyebrow">PREFERENCES &amp; SECURITY</span>
+        <h1>Studio Settings</h1>
+    </div>
+    <button type="button" id="logout-btn" class="btn-danger">Sign Out</button>
+</header>
+
+<div class="settings-grid">
+    <!-- Appearance & Theme -->
+    <section class="surface-card">
+        <div class="card-head">
+            <h2>Interface Theme</h2>
+            <span class="mono-muted">Saved automatically</span>
+        </div>
+        <div class="theme-options">
+            <button type="button" class="theme-tile" data-theme-choice="aurora">
+                <span class="theme-swatch aurora-swatch"></span>
+                <strong>Aurora Indigo</strong>
+                <span>Deep slate with indigo-violet glow</span>
+            </button>
+            <button type="button" class="theme-tile" data-theme-choice="emerald">
+                <span class="theme-swatch emerald-swatch"></span>
+                <strong>Obsidian Matrix</strong>
+                <span>Carbon black with emerald highlights</span>
+            </button>
+            <button type="button" class="theme-tile" data-theme-choice="daylight">
+                <span class="theme-swatch daylight-swatch"></span>
+                <strong>Daylight Studio</strong>
+                <span>High-contrast crisp light workspace</span>
+            </button>
+        </div>
+    </section>
+
+    <!-- Code Editor Defaults -->
+    <section class="surface-card">
+        <div class="card-head">
+            <h2>Editor &amp; Workspace Defaults</h2>
+            <span id="prefs-saved-msg" class="saved-feedback"></span>
+        </div>
+        <form id="editor-prefs-form" class="settings-form">
+            <label>
+                <span>Code Editor Font Size (px)</span>
+                <select id="pref-font-size">
+                    <option value="13">13px (Compact)</option>
+                    <option value="14" selected>14px (Default)</option>
+                    <option value="15">15px (Comfortable)</option>
+                    <option value="16">16px (Large)</option>
+                </select>
+            </label>
+            <label>
+                <span>Tab Indentation Width</span>
+                <select id="pref-tab-size">
+                    <option value="2">2 Spaces</option>
+                    <option value="4" selected>4 Spaces (Python / PEP8)</option>
+                </select>
+            </label>
+            <label>
+                <span>Default Projects Base Directory</span>
+                <input type="text" id="pref-default-root" placeholder="C:\Users\azamk\Desktop" />
+            </label>
+            <button type="submit" class="btn-primary">Save Preferences</button>
+        </form>
+    </section>
+
+    <!-- Account & Password -->
+    <section class="surface-card">
+        <div class="card-head">
+            <h2>Account Security</h2>
+            <span class="mono-muted">{{ user.email }}</span>
+        </div>
+        <form id="password-form" class="settings-form">
+            <label>
+                <span>Current Password</span>
+                <input type="password" id="cur-pw" required />
+            </label>
+            <label>
+                <span>New Password (min 6 characters)</span>
+                <input type="password" id="new-pw" minlength="6" required />
+            </label>
+            <button type="submit" class="btn-secondary">Update Password</button>
+            <span id="pw-feedback" class="saved-feedback"></span>
+        </form>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const activeTheme = localStorage.getItem("devtrack_theme") || "aurora";
+document.querySelectorAll(".theme-tile").forEach((tile) => {
+    tile.classList.toggle("active", tile.dataset.themeChoice === activeTheme);
+    tile.addEventListener("click", () => {
+        const chosen = tile.dataset.themeChoice;
+        localStorage.setItem("devtrack_theme", chosen);
+        document.documentElement.setAttribute("data-theme", chosen);
+        document.querySelectorAll(".theme-tile").forEach((t) => t.classList.remove("active"));
+        tile.classList.add("active");
+    });
+});
+
+document.getElementById("pref-font-size").value = localStorage.getItem("devtrack_font_size") || "14";
+document.getElementById("pref-tab-size").value = localStorage.getItem("devtrack_tab_size") || "4";
+document.getElementById("pref-default-root").value = localStorage.getItem("devtrack_default_root") || "";
+
+document.getElementById("editor-prefs-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    localStorage.setItem("devtrack_font_size", document.getElementById("pref-font-size").value);
+    localStorage.setItem("devtrack_tab_size", document.getElementById("pref-tab-size").value);
+    localStorage.setItem("devtrack_default_root", document.getElementById("pref-default-root").value.trim());
+    document.getElementById("prefs-saved-msg").textContent = "Preferences saved!";
+});
+
+document.getElementById("password-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fb = document.getElementById("pw-feedback");
+    const res = await fetch("/api/auth/password", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            current_password: document.getElementById("cur-pw").value,
+            new_password: document.getElementById("new-pw").value,
+        }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+        fb.style.color = "#f43f5e";
+        fb.textContent = data.error || "Update failed.";
+        return;
+    }
+    fb.style.color = "#10b981";
+    fb.textContent = "Password updated successfully.";
+    e.target.reset();
+});
+
+document.getElementById("logout-btn").addEventListener("click", async () => {
+    const res = await fetch("/api/auth/logout", { method: "POST" });
+    const data = await res.json();
+    window.location.href = data.redirect;
+});
+</script>
+{% endblock %}

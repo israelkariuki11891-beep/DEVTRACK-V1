@@ -1,169 +1,396 @@
+import os
+import shutil
 import sqlite3
-import sys
+import threading
+from functools import wraps
 from pathlib import Path
-from flask import Flask, g, jsonify, render_template, request
+from flask import (
+    Flask,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from flask_socketio import SocketIO, emit
+from werkzeug.security import check_password_hash, generate_password_hash
 
-# Ensure project root (DevTrack/) is on Python's import path
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+try:
+    from winpty import PtyProcess
+    HAS_WINPTY = True
+except ImportError:
+    PtyProcess = None
+    HAS_WINPTY = False
 
-from database.db import get_db_connection, init_db
+BASE_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = BASE_DIR / "database" / "devtrack.db"
+TEMPLATE_DIR = BASE_DIR / "frontend" / "templates"
+STATIC_DIR = BASE_DIR / "frontend" / "static"
+
+IGNORED_DIRS = {".git", "venv", ".venv", "__pycache__", "node_modules", ".idea", ".vscode"}
+MAX_FILE_BYTES = 2_000_000  # 2 MB
 
 app = Flask(
     __name__,
-    template_folder=str(ROOT_DIR / "frontend" / "templates"),
-    static_folder=str(ROOT_DIR / "frontend" / "static"),
+    template_folder=str(TEMPLATE_DIR),
+    static_folder=str(STATIC_DIR),
 )
+app.secret_key = os.environ.get("DEVTRACK_SECRET_KEY", "devtrack-local-studio-secret-2026")
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*")
 
-IGNORED_DIRS = {"venv", ".venv", "__pycache__", ".git", "node_modules", ".vscode"}
+# Track active PowerShell PTY sessions keyed by Socket.IO sid
+TERMINALS = {}
 
 
-def get_db():
-    """Return the active SQLite connection for the current HTTP request."""
+# ---------------------------------------------------------------------------
+# Database Connection & Schema
+# ---------------------------------------------------------------------------
+def get_db() -> sqlite3.Connection:
     if "db" not in g:
-        g.db = get_db_connection()
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        g.db = conn
     return g.db
 
 
 @app.teardown_appcontext
 def close_db(exception=None):
-    """Automatically close the SQLite connection when the request finishes."""
     db = g.pop("db", None)
     if db is not None:
         db.close()
 
 
-@app.route("/", methods=["GET"])
-def dashboard():
-    """Render the main DevTrack Dashboard UI."""
-    return render_template("index.html")
+def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            display_name TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            root_path TEXT NOT NULL,
+            category TEXT DEFAULT 'Web App',
+            color TEXT DEFAULT '#6366f1',
+            deadline TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            parent_task_id INTEGER,
+            title TEXT NOT NULL,
+            status TEXT DEFAULT 'todo',
+            priority TEXT DEFAULT 'medium',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY (parent_task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
 
 
-@app.route("/api/health", methods=["GET"])
-def health_check():
-    """Verify Flask and SQLite are connected and responsive."""
+init_db()
+
+
+def current_user():
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
     db = get_db()
-    prefs = db.execute("SELECT display_name, theme FROM user_preferences WHERE id = 1").fetchone()
-    return jsonify({
-        "status": "ok",
-        "user": dict(prefs) if prefs else None,
-    })
+    return db.execute(
+        "SELECT id, display_name, email, created_at FROM users WHERE id = ?",
+        (user_id,),
+    ).fetchone()
 
 
+def login_required(view_func):
+    @wraps(view_func)
+    def wrapped(*args, **kwargs):
+        if not current_user():
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Authentication required."}), 401
+            return redirect(url_for("login_page"))
+        return view_func(*args, **kwargs)
+    return wrapped
+
+
+# ---------------------------------------------------------------------------
+# Auth & Pages
+# ---------------------------------------------------------------------------
+@app.route("/login", methods=["GET"])
+def login_page():
+    if current_user():
+        return redirect(url_for("dashboard_page"))
+    return render_template("login.html")
+
+
+@app.route("/api/auth/register", methods=["POST"])
+def api_register():
+    data = request.get_json(silent=True) or {}
+    display_name = (data.get("display_name") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    if not display_name or not email or len(password) < 6:
+        return jsonify({"error": "Name, valid email, and a password (min 6 chars) are required."}), 400
+    db = get_db()
+    if db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone():
+        return jsonify({"error": "An account with that email already exists."}), 409
+    cursor = db.execute(
+        "INSERT INTO users (display_name, email, password_hash) VALUES (?, ?, ?)",
+        (display_name, email, generate_password_hash(password)),
+    )
+    db.commit()
+    session["user_id"] = cursor.lastrowid
+    return jsonify({"authenticated": True, "redirect": url_for("dashboard_page")}), 201
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_login():
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    if not email or not password:
+        return jsonify({"error": "Email and password are required."}), 400
+    db = get_db()
+    user = db.execute(
+        "SELECT id, display_name, email, password_hash FROM users WHERE email = ?",
+        (email,),
+    ).fetchone()
+    if not user or not user["password_hash"] or not check_password_hash(user["password_hash"], password):
+        return jsonify({"error": "Invalid email or password."}), 401
+    session["user_id"] = user["id"]
+    return jsonify({"authenticated": True, "redirect": url_for("dashboard_page")})
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def api_logout():
+    session.clear()
+    return jsonify({"logged_out": True, "redirect": url_for("login_page")})
+
+
+@app.route("/api/auth/password", methods=["PATCH"])
+@login_required
+def api_change_password():
+    data = request.get_json(silent=True) or {}
+    current_pw = data.get("current_password") or ""
+    new_pw = data.get("new_password") or ""
+    if len(new_pw) < 6:
+        return jsonify({"error": "New password must be at least 6 characters."}), 400
+    user_id = session["user_id"]
+    db = get_db()
+    row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row or not check_password_hash(row["password_hash"], current_pw):
+        return jsonify({"error": "Current password is incorrect."}), 400
+    db.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (generate_password_hash(new_pw), user_id),
+    )
+    db.commit()
+    return jsonify({"updated": True})
+
+
+@app.route("/")
+@login_required
+def dashboard_page():
+    return render_template("dashboard.html", user=current_user(), active_page="dashboard")
+
+
+@app.route("/projects")
+@login_required
+def projects_page():
+    return render_template("projects.html", user=current_user(), active_page="projects")
+
+
+@app.route("/editor")
+@login_required
+def editor_page():
+    return render_template("editor.html", user=current_user(), active_page="editor")
+
+
+@app.route("/settings")
+@login_required
+def settings_page():
+    return render_template("settings.html", user=current_user(), active_page="settings")
+
+
+# ---------------------------------------------------------------------------
+# Projects & Tasks REST API
+# ---------------------------------------------------------------------------
 @app.route("/api/projects", methods=["GET"])
-def list_projects():
-    """Return all projects with dynamically calculated task completion metrics."""
+@login_required
+def get_projects():
     db = get_db()
     rows = db.execute(
         """
-        SELECT
-            p.id,
-            p.name,
-            p.description,
-            p.root_path,
-            p.category,
-            p.status,
-            p.icon,
-            p.color,
-            p.deadline,
-            COUNT(t.id) AS total_tasks,
-            SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END) AS completed_tasks,
-            ROUND(
-                COALESCE(
-                    (SUM(CASE WHEN t.status = 'completed' THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(t.id), 0)) * 100,
-                    0
-                ),
-                1
-            ) AS completion_pct
+        SELECT p.*,
+               COUNT(t.id) AS total_tasks,
+               SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END) AS completed_tasks
         FROM projects p
         LEFT JOIN tasks t ON t.project_id = p.id
         GROUP BY p.id
-        ORDER BY p.updated_at DESC
+        ORDER BY p.id DESC
         """
     ).fetchall()
-    return jsonify([dict(row) for row in rows])
+    projects = []
+    for r in rows:
+        total = r["total_tasks"] or 0
+        done = r["completed_tasks"] or 0
+        projects.append({
+            "id": r["id"],
+            "name": r["name"],
+            "root_path": r["root_path"],
+            "category": r["category"],
+            "color": r["color"],
+            "deadline": r["deadline"],
+            "total_tasks": total,
+            "completed_tasks": done,
+            "completion_pct": round((done / total) * 100, 1) if total > 0 else 0,
+        })
+    return jsonify(projects)
 
 
 @app.route("/api/projects", methods=["POST"])
+@login_required
 def create_project():
-    """Create a new project in SQLite and scaffold its local folder."""
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
     root_path = (data.get("root_path") or "").strip()
-
+    category = (data.get("category") or "Web App").strip()
+    color = (data.get("color") or "#6366f1").strip()
+    deadline = data.get("deadline") or None
     if not name or not root_path:
-        return jsonify({"error": "Both 'name' and 'root_path' are required."}), 400
-
-    db = get_db()
+        return jsonify({"error": "Project name and root path are required."}), 400
     try:
-        cursor = db.execute(
-            """
-            INSERT INTO projects (name, description, root_path, category, icon, color, deadline)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                name,
-                data.get("description", ""),
-                root_path,
-                data.get("category", "General"),
-                data.get("icon", "folder"),
-                data.get("color", "#3B82F6"),
-                data.get("deadline"),
-            ),
-        )
-        db.commit()
-    except sqlite3.IntegrityError as exc:
-        return jsonify({"error": f"Constraint violation: {exc}"}), 400
-
-    try:
-        Path(root_path).mkdir(parents=True, exist_ok=True)
+        Path(root_path).expanduser().resolve().mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return jsonify({"error": f"Project saved, but failed to create directory: {exc}"}), 500
+        return jsonify({"error": f"Could not create directory: {exc}"}), 400
+    db = get_db()
+    cursor = db.execute(
+        "INSERT INTO projects (name, root_path, category, color, deadline) VALUES (?, ?, ?, ?, ?)",
+        (name, root_path, category, color, deadline),
+    )
+    db.commit()
+    return jsonify({"id": cursor.lastrowid, "name": name}), 201
 
-    new_project = db.execute("SELECT * FROM projects WHERE id = ?", (cursor.lastrowid,)).fetchone()
-    return jsonify(dict(new_project)), 201
+
+@app.route("/api/projects/<int:project_id>", methods=["DELETE"])
+@login_required
+def delete_project(project_id: int):
+    db = get_db()
+    db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    db.commit()
+    return jsonify({"deleted": True})
 
 
 @app.route("/api/projects/<int:project_id>/tasks", methods=["GET"])
-def list_project_tasks(project_id: int):
-    """Return all tasks (including subtasks) for a specific project."""
+@login_required
+def get_project_tasks(project_id: int):
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM tasks WHERE project_id = ? ORDER BY status ASC, id DESC",
+        (project_id,),
+    ).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/tasks/overview", methods=["GET"])
+@login_required
+def get_all_open_tasks():
     db = get_db()
     rows = db.execute(
         """
-        SELECT id, project_id, parent_task_id, title, priority, status, due_date, completed_at, created_at
-        FROM tasks
-        WHERE project_id = ?
-        ORDER BY parent_task_id IS NOT NULL, id ASC
-        """,
-        (project_id,),
+        SELECT t.*, p.name AS project_name, p.color AS project_color
+        FROM tasks t
+        JOIN projects p ON p.id = t.project_id
+        WHERE t.status != 'completed'
+        ORDER BY CASE t.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, t.id DESC
+        LIMIT 12
+        """
     ).fetchall()
-    return jsonify([dict(row) for row in rows])
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/tasks", methods=["POST"])
+@login_required
+def create_task():
+    data = request.get_json(silent=True) or {}
+    project_id = data.get("project_id")
+    title = (data.get("title") or "").strip()
+    priority = (data.get("priority") or "medium").lower()
+    if not project_id or not title:
+        return jsonify({"error": "project_id and title are required."}), 400
+    db = get_db()
+    cursor = db.execute(
+        "INSERT INTO tasks (project_id, title, priority) VALUES (?, ?, ?)",
+        (project_id, title, priority),
+    )
+    db.commit()
+    return jsonify({"id": cursor.lastrowid}), 201
+
+
+@app.route("/api/tasks/<int:task_id>", methods=["PATCH"])
+@login_required
+def update_task(task_id: int):
+    data = request.get_json(silent=True) or {}
+    status = data.get("status")
+    if status not in {"todo", "in_progress", "completed"}:
+        return jsonify({"error": "Invalid task status."}), 400
+    db = get_db()
+    db.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+    db.commit()
+    return jsonify({"updated": True})
+
+
+@app.route("/api/tasks/<int:task_id>", methods=["DELETE"])
+@login_required
+def delete_task(task_id: int):
+    db = get_db()
+    db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    db.commit()
+    return jsonify({"deleted": True})
+
+
+# ---------------------------------------------------------------------------
+# Filesystem & IDE API (List, Create, Rename, Delete, Read, Write)
+# ---------------------------------------------------------------------------
+def resolve_safe_path(project_id: int, rel_path: str):
+    db = get_db()
+    project = db.execute("SELECT id, root_path FROM projects WHERE id = ?", (project_id,)).fetchone()
+    if not project:
+        return None, None, (jsonify({"error": "Project not found."}), 404)
+    root = Path(project["root_path"]).resolve()
+    clean_rel = (rel_path or "").strip().strip("/\\")
+    target = (root / clean_rel).resolve() if clean_rel else root
+    if not target.is_relative_to(root):
+        return None, None, (jsonify({"error": "Access denied: path escapes project root."}), 403)
+    return root, target, None
 
 
 @app.route("/api/projects/<int:project_id>/files", methods=["GET"])
+@login_required
 def list_project_files(project_id: int):
-    """List files and folders inside a project's root_path or a relative subfolder."""
-    db = get_db()
-    project = db.execute("SELECT id, name, root_path FROM projects WHERE id = ?", (project_id,)).fetchone()
-    if not project:
-        return jsonify({"error": "Project not found."}), 404
-
-    root = Path(project["root_path"]).resolve()
-    rel_path = (request.args.get("path") or "").strip().strip("/\\")
-    target = (root / rel_path).resolve() if rel_path else root
-
-    if not target.is_relative_to(root):
-        return jsonify({"error": "Access denied: path escapes project root."}), 403
-
+    root, target, err = resolve_safe_path(project_id, request.args.get("path") or "")
+    if err:
+        return err
     if not target.exists() or not target.is_dir():
-        return jsonify({
-            "exists": False,
-            "root_path": str(root),
-            "current_path": rel_path,
-            "parent_path": None,
-            "entries": [],
-        })
+        return jsonify({"exists": False, "root_path": str(root), "current_path": "", "parent_path": None, "entries": []})
 
     parent_path = None
     if target != root:
@@ -174,10 +401,9 @@ def list_project_files(project_id: int):
     for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
         if item.name in IGNORED_DIRS:
             continue
-        item_rel = item.relative_to(root).as_posix()
         entries.append({
             "name": item.name,
-            "rel_path": item_rel,
+            "rel_path": item.relative_to(root).as_posix(),
             "is_dir": item.is_dir(),
             "size_bytes": item.stat().st_size if item.is_file() else None,
         })
@@ -191,160 +417,207 @@ def list_project_files(project_id: int):
     })
 
 
-@app.route("/api/projects/<int:project_id>/file-content", methods=["GET"])
-def read_project_file(project_id: int):
-    """Safely read a UTF-8 text/code file inside a project's workspace."""
-    db = get_db()
-    project = db.execute("SELECT id, root_path FROM projects WHERE id = ?", (project_id,)).fetchone()
-    if not project:
-        return jsonify({"error": "Project not found."}), 404
+@app.route("/api/projects/<int:project_id>/files", methods=["POST"])
+@login_required
+def create_project_entry(project_id: int):
+    data = request.get_json(silent=True) or {}
+    rel_path = (data.get("path") or "").strip()
+    kind = data.get("kind", "file")
+    if not rel_path:
+        return jsonify({"error": "Path is required."}), 400
+    root, target, err = resolve_safe_path(project_id, rel_path)
+    if err:
+        return err
+    if target.exists():
+        return jsonify({"error": "A file or folder with that name already exists."}), 409
+    try:
+        if kind == "folder":
+            target.mkdir(parents=True, exist_ok=False)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("", encoding="utf-8")
+    except OSError as exc:
+        return jsonify({"error": f"Filesystem error: {exc}"}), 500
+    return jsonify({"created": True, "rel_path": target.relative_to(root).as_posix()}), 201
 
-    rel_path = (request.args.get("path") or "").strip().strip("/\\")
+
+@app.route("/api/projects/<int:project_id>/files", methods=["PATCH"])
+@login_required
+def rename_project_entry(project_id: int):
+    data = request.get_json(silent=True) or {}
+    old_rel = (data.get("old_path") or "").strip()
+    new_name = (data.get("new_name") or "").strip()
+    if not old_rel or not new_name or "/" in new_name or "\\" in new_name:
+        return jsonify({"error": "Valid old_path and new_name are required."}), 400
+    root, old_target, err = resolve_safe_path(project_id, old_rel)
+    if err:
+        return err
+    if not old_target.exists() or old_target == root:
+        return jsonify({"error": "Cannot rename that path."}), 400
+    new_target = (old_target.parent / new_name).resolve()
+    if not new_target.is_relative_to(root):
+        return jsonify({"error": "Access denied."}), 403
+    if new_target.exists():
+        return jsonify({"error": "Destination name already exists."}), 409
+    old_target.rename(new_target)
+    return jsonify({"renamed": True, "rel_path": new_target.relative_to(root).as_posix()})
+
+
+@app.route("/api/projects/<int:project_id>/files", methods=["DELETE"])
+@login_required
+def delete_project_entry(project_id: int):
+    data = request.get_json(silent=True) or {}
+    rel_path = (data.get("path") or "").strip()
+    if not rel_path:
+        return jsonify({"error": "Path is required."}), 400
+    root, target, err = resolve_safe_path(project_id, rel_path)
+    if err:
+        return err
+    if not target.exists() or target == root:
+        return jsonify({"error": "Target does not exist or cannot be deleted."}), 400
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except OSError as exc:
+        return jsonify({"error": f"Could not delete: {exc}"}), 500
+    return jsonify({"deleted": True})
+
+
+@app.route("/api/projects/<int:project_id>/file-content", methods=["GET"])
+@login_required
+def read_project_file(project_id: int):
+    rel_path = (request.args.get("path") or "").strip()
     if not rel_path:
         return jsonify({"error": "Query parameter 'path' is required."}), 400
-
-    root = Path(project["root_path"]).resolve()
-    target = (root / rel_path).resolve()
-
-    if not target.is_relative_to(root):
-        return jsonify({"error": "Access denied: path escapes project root."}), 403
-
+    root, target, err = resolve_safe_path(project_id, rel_path)
+    if err:
+        return err
     if not target.exists() or not target.is_file():
         return jsonify({"error": "File not found."}), 404
-
-    if target.stat().st_size > 100_000:
-        return jsonify({"error": "File exceeds 100 KB preview limit."}), 413
-
+    if target.stat().st_size > MAX_FILE_BYTES:
+        return jsonify({"error": "File exceeds 2 MB limit."}), 413
     try:
         content = target.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        return jsonify({"error": "Binary file cannot be previewed as text."}), 415
-
+        return jsonify({"error": "Binary file cannot be edited as text."}), 415
     return jsonify({
         "name": target.name,
         "rel_path": target.relative_to(root).as_posix(),
         "content": content,
     })
+
+
 @app.route("/api/projects/<int:project_id>/file-content", methods=["PUT"])
+@login_required
 def write_project_file(project_id: int):
-    """Safely overwrite an existing UTF-8 text/code file inside a project's workspace."""
-    db = get_db()
-    project = db.execute("SELECT id, root_path FROM projects WHERE id = ?", (project_id,)).fetchone()
-    if not project:
-        return jsonify({"error": "Project not found."}), 404
-
     data = request.get_json(silent=True) or {}
-    rel_path = (data.get("path") or "").strip().strip("/\\")
+    rel_path = (data.get("path") or "").strip()
     content = data.get("content")
-
     if not rel_path or content is None:
         return jsonify({"error": "Both 'path' and 'content' are required."}), 400
-
-    root = Path(project["root_path"]).resolve()
-    target = (root / rel_path).resolve()
-
-    if not target.is_relative_to(root):
-        return jsonify({"error": "Access denied: path escapes project root."}), 403
-
+    root, target, err = resolve_safe_path(project_id, rel_path)
+    if err:
+        return err
     if not target.exists() or not target.is_file():
         return jsonify({"error": "Target file does not exist."}), 404
-
-    try:
-        target.write_text(content, encoding="utf-8")
-    except OSError as exc:
-        return jsonify({"error": f"Failed to write file: {exc}"}), 500
-
+    target.write_text(content, encoding="utf-8")
     return jsonify({
         "saved": True,
         "rel_path": target.relative_to(root).as_posix(),
         "size_bytes": target.stat().st_size,
     })
 
-@app.route("/api/tasks", methods=["POST"])
-def create_task():
-    """Create a new task or subtask under an existing project."""
-    data = request.get_json(silent=True) or {}
-    project_id = data.get("project_id")
-    title = (data.get("title") or "").strip()
 
-    if not project_id or not title:
-        return jsonify({"error": "Both 'project_id' and 'title' are required."}), 400
+# ---------------------------------------------------------------------------
+# Built-in PowerShell PTY over Socket.IO (Local-First)
+# ---------------------------------------------------------------------------
+def _stop_terminal(sid: str):
+    proc = TERMINALS.pop(sid, None)
+    if proc is not None:
+        try:
+            proc.terminate(force=True)
+        except Exception:
+            pass
 
-    status = data.get("status", "todo")
-    completed_at_sql = "datetime('now')" if status == "completed" else "NULL"
 
-    db = get_db()
+def _read_pty_loop(sid: str, proc):
+    while sid in TERMINALS and proc.isalive():
+        try:
+            output = proc.read(4096)
+            if output:
+                socketio.emit("term_output", {"data": output}, to=sid)
+        except EOFError:
+            break
+        except Exception:
+            break
+    if sid in TERMINALS:
+        socketio.emit("term_output", {"data": "\r\n\x1b[33m[PowerShell session ended]\x1b[0m\r\n"}, to=sid)
+        TERMINALS.pop(sid, None)
+
+
+@socketio.on("term_start")
+def handle_term_start(data):
+    if not session.get("user_id"):
+        emit("term_output", {"data": "\r\n\x1b[31mAuthentication required.\x1b[0m\r\n"})
+        return
+    if not HAS_WINPTY:
+        emit("term_output", {"data": "\r\n\x1b[31mpywinpty is not installed. Run: pip install pywinpty\x1b[0m\r\n"})
+        return
+
+    sid = request.sid
+    _stop_terminal(sid)
+
+    project_id = (data or {}).get("project_id")
+    cols = int((data or {}).get("cols") or 100)
+    rows = int((data or {}).get("rows") or 18)
+
+    cwd = str(BASE_DIR)
+    if project_id:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT root_path FROM projects WHERE id = ?", (project_id,)).fetchone()
+        conn.close()
+        if row and Path(row["root_path"]).is_dir():
+            cwd = str(Path(row["root_path"]).resolve())
+
     try:
-        cursor = db.execute(
-            f"""
-            INSERT INTO tasks (project_id, parent_task_id, title, priority, status, due_date, completed_at)
-            VALUES (?, ?, ?, ?, ?, ?, {completed_at_sql})
-            """,
-            (
-                project_id,
-                data.get("parent_task_id"),
-                title,
-                data.get("priority", "medium"),
-                status,
-                data.get("due_date"),
-            ),
-        )
-        db.commit()
-    except sqlite3.IntegrityError as exc:
-        return jsonify({"error": f"Constraint violation: {exc}"}), 400
+        proc = PtyProcess.spawn("powershell.exe -NoLogo", cwd=cwd, dimensions=(rows, cols))
+    except Exception as exc:
+        emit("term_output", {"data": f"\r\n\x1b[31mFailed to launch PowerShell: {exc}\x1b[0m\r\n"})
+        return
 
-    task = db.execute("SELECT * FROM tasks WHERE id = ?", (cursor.lastrowid,)).fetchone()
-    return jsonify(dict(task)), 201
+    TERMINALS[sid] = proc
+    t = threading.Thread(target=_read_pty_loop, args=(sid, proc), daemon=True)
+    t.start()
 
 
-@app.route("/api/tasks/<int:task_id>", methods=["PATCH"])
-def update_task(task_id: int):
-    """Update allowed fields on an existing task."""
-    data = request.get_json(silent=True) or {}
-    allowed_fields = {"title", "priority", "status", "due_date"}
-    updates = {k: v for k, v in data.items() if k in allowed_fields}
-
-    if not updates:
-        return jsonify({"error": "No valid fields provided to update."}), 400
-
-    set_clauses = [f"{col} = ?" for col in updates]
-    values = list(updates.values())
-
-    if "status" in updates:
-        if updates["status"] == "completed":
-            set_clauses.append("completed_at = datetime('now')")
-        else:
-            set_clauses.append("completed_at = NULL")
-
-    values.append(task_id)
-    db = get_db()
-    try:
-        cursor = db.execute(
-            f"UPDATE tasks SET {', '.join(set_clauses)} WHERE id = ?",
-            values,
-        )
-        db.commit()
-    except sqlite3.IntegrityError as exc:
-        return jsonify({"error": f"Constraint violation: {exc}"}), 400
-
-    if cursor.rowcount == 0:
-        return jsonify({"error": "Task not found."}), 404
-
-    updated = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    return jsonify(dict(updated))
+@socketio.on("term_input")
+def handle_term_input(data):
+    proc = TERMINALS.get(request.sid)
+    if proc and proc.isalive():
+        text = (data or {}).get("data", "")
+        if text:
+            proc.write(text)
 
 
-@app.route("/api/tasks/<int:task_id>", methods=["DELETE"])
-def delete_task(task_id: int):
-    """Delete a task by ID."""
-    db = get_db()
-    cursor = db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
-    db.commit()
-    if cursor.rowcount == 0:
-        return jsonify({"error": "Task not found."}), 404
-    return jsonify({"deleted": task_id})
+@socketio.on("term_resize")
+def handle_term_resize(data):
+    proc = TERMINALS.get(request.sid)
+    if proc and proc.isalive():
+        cols = max(20, int((data or {}).get("cols") or 100))
+        rows = max(5, int((data or {}).get("rows") or 18))
+        try:
+            proc.setwinsize(rows, cols)
+        except Exception:
+            pass
+
+
+@socketio.on("disconnect")
+def handle_disconnect():
+    _stop_terminal(request.sid)
 
 
 if __name__ == "__main__":
-    init_db()
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    socketio.run(app, host="127.0.0.1", port=5000, debug=True, allow_unsafe_werkzeug=True)

@@ -3,103 +3,192 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DevTrack — Local Developer Workspace</title>
+    <title>DevTrack — Developer Command Center</title>
+
+    <!-- Typography: Space Grotesk, Plus Jakarta Sans & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+
+    <!-- CodeMirror 5 Core & Dracula/One-Dark Inspired Theme -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-ocean.min.css" />
+
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
 </head>
 <body>
+    <div class="ambient-bg" aria-hidden="true"></div>
+
     <header class="topbar">
         <div class="brand">
-            <span class="brand-dot"></span>
-            <h1>DevTrack</h1>
-            <span class="badge">Local-First</span>
+            <div class="brand-logo">
+                <span class="brand-pulse"></span>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="16 18 22 12 16 6"></polyline>
+                    <polyline points="8 6 2 12 8 18"></polyline>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-title-row">
+                    <h1>DevTrack</h1>
+                    <span class="badge-pill">STUDIO v2</span>
+                </div>
+                <span class="brand-sub">Local-First Engineering Workspace</span>
+            </div>
         </div>
-        <div class="user-pill" id="user-greeting">Loading workspace...</div>
+
+        <div class="telemetry-strip">
+            <div class="telemetry-chip">
+                <span class="chip-label">PROJECTS</span>
+                <strong class="chip-val" id="stat-projects">0</strong>
+            </div>
+            <div class="telemetry-chip">
+                <span class="chip-label">TASKS</span>
+                <strong class="chip-val" id="stat-total-tasks">0</strong>
+            </div>
+            <div class="telemetry-chip accent-chip">
+                <span class="chip-label">SHIPPED</span>
+                <strong class="chip-val" id="stat-completed-tasks">0</strong>
+            </div>
+            <div class="user-pill" id="user-greeting">Initializing...</div>
+        </div>
     </header>
 
-    <main class="container">
-        <section class="stats-bar" id="stats-bar">
-            <div class="stat-card">
-                <span class="stat-label">Active Projects</span>
-                <strong class="stat-value" id="stat-projects">0</strong>
+    <main class="studio-shell" id="studio-shell">
+        <!-- LEFT RAIL: PROJECTS -->
+        <aside class="glass-panel projects-rail">
+            <div class="panel-header">
+                <div>
+                    <span class="eyebrow">WORKSPACES</span>
+                    <h2>Projects</h2>
+                </div>
+                <button type="button" id="toggle-project-form-btn" class="glow-btn-sm">+ New</button>
             </div>
-            <div class="stat-card">
-                <span class="stat-label">Total Tasks</span>
-                <strong class="stat-value" id="stat-total-tasks">0</strong>
+
+            <form id="new-project-form" class="project-form hidden">
+                <input type="text" id="proj-name-input" placeholder="Project name (e.g. Nexus API)" required />
+                <input type="text" id="proj-path-input" placeholder="C:\Users\azamk\Desktop\DevTrack\workspace\nexus" required />
+                <div class="form-row">
+                    <input type="text" id="proj-category-input" placeholder="Category" value="Web App" />
+                    <input type="color" id="proj-color-input" value="#38bdf8" title="Project accent color" />
+                </div>
+                <input type="date" id="proj-deadline-input" />
+                <button type="submit" class="primary-btn">Scaffold &amp; Create</button>
+            </form>
+
+            <div id="projects-list" class="projects-list"></div>
+        </aside>
+
+        <!-- CENTER COLUMN: MISSION TASKS -->
+        <section class="glass-panel tasks-column">
+            <div class="panel-header">
+                <div class="project-hero">
+                    <div class="project-hero-top">
+                        <span class="status-dot" id="active-project-dot"></span>
+                        <h2 id="active-project-title">Select a Project</h2>
+                    </div>
+                    <span class="path-tag" id="active-project-path">No workspace selected</span>
+                </div>
+                <div class="filter-pills" id="task-filters">
+                    <button type="button" class="filter-btn active" data-filter="all">All</button>
+                    <button type="button" class="filter-btn" data-filter="active">Active</button>
+                    <button type="button" class="filter-btn" data-filter="completed">Done</button>
+                </div>
             </div>
-            <div class="stat-card">
-                <span class="stat-label">Completed</span>
-                <strong class="stat-value" id="stat-completed-tasks">0</strong>
-            </div>
+
+            <form id="new-task-form" class="task-form hidden">
+                <input type="text" id="task-title-input" placeholder="Deploy new feature or fix..." required />
+                <select id="task-priority-select">
+                    <option value="low">LOW</option>
+                    <option value="medium" selected>MED</option>
+                    <option value="high">HIGH</option>
+                    <option value="urgent">URGENT</option>
+                </select>
+                <button type="submit" class="primary-btn">Add</button>
+            </form>
+
+            <ul id="tasks-list" class="tasks-list"></ul>
         </section>
 
-        <div class="workspace-grid">
-            <section class="panel">
-                <div class="panel-header panel-header-row">
-                    <h2>Projects</h2>
-                    <button type="button" id="toggle-project-form-btn" class="secondary-btn">+ New</button>
-                </div>
-
-                <form id="new-project-form" class="project-form hidden">
-                    <input type="text" id="proj-name-input" placeholder="Project name (e.g. Portfolio API)" required />
-                    <input type="text" id="proj-path-input" placeholder="Root path (e.g. C:\Users\azamk\Desktop\DevTrack\workspace\api)" required />
-                    <div class="form-row">
-                        <input type="text" id="proj-category-input" placeholder="Category (e.g. Web App)" value="Web App" />
-                        <input type="color" id="proj-color-input" value="#3b82f6" title="Accent color" />
+        <!-- RIGHT STUDIO: EXPLORER + VS CODE EDITOR -->
+        <section class="glass-panel ide-column" id="ide-column">
+            <div class="ide-header">
+                <div class="ide-header-left">
+                    <span class="eyebrow">FILESYSTEM &amp; CODE STUDIO</span>
+                    <div class="breadcrumb-bar">
+                        <span class="breadcrumb-root">root</span>
+                        <span class="path-tag" id="files-breadcrumb">/</span>
                     </div>
-                    <input type="date" id="proj-deadline-input" />
-                    <button type="submit" class="primary-btn">Create Project</button>
-                </form>
-
-                <div id="projects-list" class="projects-list"></div>
-            </section>
-
-            <section class="panel">
-                <div class="panel-header">
-                    <h2 id="active-project-title">Select a Project</h2>
-                    <span class="path-tag" id="active-project-path"></span>
                 </div>
+                <div class="ide-header-actions">
+                    <span class="project-meta" id="files-status">0 items</span>
+                    <button type="button" id="toggle-expand-ide-btn" class="icon-btn" title="Expand/Restore Editor">
+                        Expand Editor
+                    </button>
+                </div>
+            </div>
 
-                <form id="new-task-form" class="task-form hidden">
-                    <input type="text" id="task-title-input" placeholder="Add a new task..." required />
-                    <select id="task-priority-select">
-                        <option value="low">Low</option>
-                        <option value="medium" selected>Medium</option>
-                        <option value="high">High</option>
-                        <option value="urgent">Urgent</option>
-                    </select>
-                    <button type="submit">Add Task</button>
-                </form>
-
-                <ul id="tasks-list" class="tasks-list"></ul>
-
-                <div class="files-section">
-                    <div class="files-header">
-                        <div>
-                            <h3>Workspace Files</h3>
-                            <span class="path-tag" id="files-breadcrumb">/</span>
-                        </div>
-                        <span class="project-meta" id="files-status"></span>
-                    </div>
+            <div class="ide-body">
+                <!-- File Tree Sidebar -->
+                <div class="file-tree-pane">
                     <ul id="files-list" class="files-list"></ul>
+                </div>
 
-                    <div id="file-viewer" class="file-viewer hidden">
-                        <div class="file-viewer-header">
-                            <div class="editor-title-group">
-                                <span id="viewer-filename"></span>
-                                <span id="editor-dirty-badge" class="dirty-badge hidden">Unsaved</span>
-                            </div>
-                            <div class="editor-actions">
-                                <span id="editor-save-status" class="project-meta"></span>
-                                <button type="button" id="save-file-btn" class="primary-btn editor-save-btn">Save</button>
-                                <button type="button" id="close-viewer-btn" class="secondary-btn">Close</button>
+                <!-- Tabbed CodeMirror Editor -->
+                <div class="editor-pane">
+                    <div class="editor-tabs-bar" id="editor-tabs-bar">
+                        <div class="empty-tab-hint">Click any file in the explorer to open in editor</div>
+                    </div>
+
+                    <div class="editor-toolbar hidden" id="editor-toolbar">
+                        <span class="active-filepath" id="viewer-filename"></span>
+                        <div class="editor-actions">
+                            <span id="editor-dirty-badge" class="dirty-badge hidden">● Unsaved</span>
+                            <span id="editor-save-status" class="save-status"></span>
+                            <button type="button" id="save-file-btn" class="primary-btn editor-save-btn">Save (Ctrl+S)</button>
+                        </div>
+                    </div>
+
+                    <div class="editor-canvas" id="editor-canvas">
+                        <div class="editor-empty-state" id="editor-empty-state">
+                            <div class="shortcut-grid">
+                                <div class="shortcut-item"><kbd>Click File</kbd><span>Open with syntax highlighting</span></div>
+                                <div class="shortcut-item"><kbd>Ctrl + S</kbd><span>Save directly to local disk</span></div>
+                                <div class="shortcut-item"><kbd>Ctrl + /</kbd><span>Toggle line comment</span></div>
+                                <div class="shortcut-item"><kbd>Tab</kbd><span>Smart 4-space indent</span></div>
                             </div>
                         </div>
-                        <textarea id="viewer-editor" class="code-editor" spellcheck="false"></textarea>
+                        <textarea id="code-editor-textarea"></textarea>
+                    </div>
+
+                    <div class="ide-statusbar">
+                        <div class="status-left">
+                            <span class="status-branch">⎇ main</span>
+                            <span id="status-lang">Plain Text</span>
+                        </div>
+                        <div class="status-right">
+                            <span id="status-cursor">Ln 1, Col 1</span>
+                            <span>UTF-8</span>
+                        </div>
                     </div>
                 </div>
-            </section>
-        </div>
+            </div>
+        </section>
     </main>
+
+    <!-- CodeMirror Core + Language Modes & Addons -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sql/sql.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/markdown/markdown.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/selection/active-line.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/comment/comment.min.js"></script>
 
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>

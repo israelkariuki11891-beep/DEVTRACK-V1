@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Code Studio — DevTrack Studio{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" />
+{% endblock %}
+
+{% block content %}
+<div class="ide-page-wrapper">
+    <header class="ide-topbar">
+        <div class="ide-project-switcher">
+            <label for="ide-project-select" class="mono-muted">WORKSPACE</label>
+            <select id="ide-project-select" class="workspace-select"></select>
+            <span class="mono-path" id="ide-root-label"></span>
+        </div>
+        <div class="header-actions">
+            <button type="button" id="new-file-btn" class="btn-secondary">+ New File</button>
+            <button type="button" id="new-folder-btn" class="btn-secondary">+ New Folder</button>
+            <button type="button" id="toggle-term-btn" class="btn-secondary">Terminal (`Ctrl+`)</button>
+            <button type="button" id="ide-save-btn" class="btn-primary">Save (Ctrl+S)</button>
+        </div>
+    </header>
+
+    <div class="ide-workbench">
+        <aside class="ide-explorer">
+            <div class="explorer-crumb">
+                <span>EXPLORER</span>
+                <span id="explorer-path">/</span>
+            </div>
+            <ul id="explorer-tree" class="explorer-list"></ul>
+        </aside>
+
+        <section class="ide-editor-stage">
+            <div class="tabs-strip" id="ide-tabs-strip">
+                <span class="mono-muted tab-placeholder">Select a file on the left to start coding</span>
+            </div>
+
+            <div class="editor-info-bar hidden" id="editor-info-bar">
+                <span class="mono-path" id="active-file-label"></span>
+                <div class="header-actions">
+                    <span id="unsaved-pill" class="unsaved-pill hidden">● Unsaved changes</span>
+                    <span id="saved-feedback" class="saved-feedback"></span>
+                </div>
+            </div>
+
+            <div class="monaco-host">
+                <div class="ide-welcome" id="ide-welcome">
+                    <h2>DevTrack Code Studio (Monaco)</h2>
+                    <p>VS Code editing engine with IntelliSense, minimap, multi-cursor, and built-in PowerShell.</p>
+                </div>
+                <div id="monaco-container" class="monaco-container"></div>
+            </div>
+
+            <!-- Collapsible Built-in PowerShell Terminal -->
+            <div id="terminal-panel" class="terminal-panel">
+                <div class="terminal-header">
+                    <span class="term-title">❯_ POWERSHELL TERMINAL</span>
+                    <div class="header-actions">
+                        <button type="button" id="term-restart-btn" class="term-mini-btn">Restart</button>
+                        <button type="button" id="term-clear-btn" class="term-mini-btn">Clear</button>
+                        <button type="button" id="term-hide-btn" class="term-mini-btn">Hide</button>
+                    </div>
+                </div>
+                <div id="xterm-container" class="xterm-container"></div>
+            </div>
+
+            <footer class="ide-footer-bar">
+                <div class="footer-group">
+                    <span>⎇ local-fs</span>
+                    <span id="footer-lang">Plain Text</span>
+                </div>
+                <div class="footer-group">
+                    <span id="footer-cursor">Ln 1, Col 1</span>
+                    <span>UTF-8</span>
+                </div>
+            </footer>
+        </section>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.4/socket.io.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.58.0/min/vs/loader.min.js"></script>
+<script src="{{ url_for('static', filename='js/editor.js') }}?v=4"></script>
+{% endblock %}

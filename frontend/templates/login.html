@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="aurora">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign In — DevTrack Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=3" />
+</head>
+<body class="auth-body">
+    <div class="aurora-canvas" aria-hidden="true"></div>
+
+    <div class="auth-card">
+        <div class="auth-header">
+            <div class="brand-emblem lg">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                    <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                    <polyline points="2 17 12 22 22 17"></polyline>
+                    <polyline points="2 12 12 17 22 12"></polyline>
+                </svg>
+            </div>
+            <h1>DevTrack Studio</h1>
+            <p>Your local-first command center for code, tasks &amp; workspaces.</p>
+        </div>
+
+        <div class="auth-tabs">
+            <button type="button" class="auth-tab active" id="tab-login">Sign In</button>
+            <button type="button" class="auth-tab" id="tab-register">Create Account</button>
+        </div>
+
+        <div id="auth-error" class="auth-alert hidden"></div>
+
+        <form id="login-form" class="auth-form">
+            <label>
+                <span>Email Address</span>
+                <input type="email" id="login-email" placeholder="azam@devtrack.local" required />
+            </label>
+            <label>
+                <span>Password</span>
+                <input type="password" id="login-password" placeholder="••••••••" required />
+            </label>
+            <button type="submit" class="btn-primary full-width">Enter Workspace →</button>
+        </form>
+
+        <form id="register-form" class="auth-form hidden">
+            <label>
+                <span>Display Name</span>
+                <input type="text" id="reg-name" placeholder="Azam" required />
+            </label>
+            <label>
+                <span>Email Address</span>
+                <input type="email" id="reg-email" placeholder="azam@devtrack.local" required />
+            </label>
+            <label>
+                <span>Password (min 6 characters)</span>
+                <input type="password" id="reg-password" placeholder="••••••••" minlength="6" required />
+            </label>
+            <button type="submit" class="btn-primary full-width">Create Account &amp; Launch →</button>
+        </form>
+    </div>
+
+    <script>
+        const tabLogin = document.getElementById("tab-login");
+        const tabRegister = document.getElementById("tab-register");
+        const loginForm = document.getElementById("login-form");
+        const registerForm = document.getElementById("register-form");
+        const errorBox = document.getElementById("auth-error");
+
+        function showError(msg) {
+            errorBox.textContent = msg;
+            errorBox.classList.remove("hidden");
+        }
+
+        tabLogin.addEventListener("click", () => {
+            tabLogin.classList.add("active");
+            tabRegister.classList.remove("active");
+            loginForm.classList.remove("hidden");
+            registerForm.classList.add("hidden");
+            errorBox.classList.add("hidden");
+        });
+
+        tabRegister.addEventListener("click", () => {
+            tabRegister.classList.add("active");
+            tabLogin.classList.remove("active");
+            registerForm.classList.remove("hidden");
+            loginForm.classList.add("hidden");
+            errorBox.classList.add("hidden");
+        });
+
+        loginForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            errorBox.classList.add("hidden");
+            const res = await fetch("/api/auth/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    email: document.getElementById("login-email").value.trim(),
+                    password: document.getElementById("login-password").value,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) return showError(data.error || "Sign in failed.");
+            window.location.href = data.redirect;
+        });
+
+        registerForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            errorBox.classList.add("hidden");
+            const res = await fetch("/api/auth/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    display_name: document.getElementById("reg-name").value.trim(),
+                    email: document.getElementById("reg-email").value.trim(),
+                    password: document.getElementById("reg-password").value,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) return showError(data.error || "Registration failed.");
+            window.location.href = data.redirect;
+        });
+    </script>
+</body>
+</html>

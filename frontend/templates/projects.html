@@ -1,0 +1,265 @@
+{% extends "base.html" %}
+{% block title %}My Projects — DevTrack Studio{% endblock %}
+
+{% block content %}
+<header class="page-header">
+    <div>
+        <span class="page-eyebrow">WORKSPACE DIRECTORY</span>
+        <h1>My Projects</h1>
+    </div>
+    <button type="button" id="toggle-create-project" class="btn-primary">+ Create New Project</button>
+</header>
+
+<!-- Collapsible Project Creation Card -->
+<section id="create-project-drawer" class="surface-card drawer-card hidden">
+    <div class="card-head">
+        <h2>Scaffold New Local Project</h2>
+        <button type="button" id="close-create-project" class="btn-ghost">Cancel</button>
+    </div>
+    <form id="create-project-form" class="project-create-grid">
+        <label>
+            <span>Project Name</span>
+            <input type="text" id="proj-name" placeholder="e.g. FinTrack API" required />
+        </label>
+        <label>
+            <span>Local Folder Path (auto-created if missing)</span>
+            <input type="text" id="proj-path" placeholder="C:\Users\azamk\Desktop\FinTrack" required />
+        </label>
+        <label>
+            <span>Category</span>
+            <input type="text" id="proj-category" value="Web App" />
+        </label>
+        <label>
+            <span>Accent Color</span>
+            <input type="color" id="proj-color" value="#6366f1" />
+        </label>
+        <div class="form-submit-cell">
+            <button type="submit" class="btn-primary full-width">Create Workspace</button>
+        </div>
+    </form>
+</section>
+
+<div class="projects-workspace">
+    <!-- Left Project Selector List -->
+    <section class="surface-card">
+        <div class="card-head">
+            <h2>Workspaces</h2>
+            <span class="mono-muted" id="projects-count">0</span>
+        </div>
+        <div id="projects-cards-list" class="projects-stack"></div>
+    </section>
+
+    <!-- Right Spacious Task Board -->
+    <section class="surface-card">
+        <div class="card-head">
+            <div>
+                <h2 id="selected-proj-title">Select a Project</h2>
+                <p class="mono-path" id="selected-proj-path"></p>
+            </div>
+            <div class="header-actions" id="selected-proj-actions" style="display:none;">
+                <a id="open-in-editor-link" href="/editor" class="btn-secondary">Open in Code Editor →</a>
+                <button type="button" id="delete-project-btn" class="btn-danger">Delete Project</button>
+            </div>
+        </div>
+
+        <!-- Full-Width Task Input Bar (No Clipped Buttons!) -->
+        <form id="add-task-form" class="wide-task-form hidden">
+            <input type="text" id="new-task-title" placeholder="Describe the next task, feature, or bug fix..." required />
+            <select id="new-task-priority">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+            </select>
+            <button type="submit" class="btn-primary">Add Task</button>
+        </form>
+
+        <div class="filter-bar">
+            <button type="button" class="pill-filter active" data-filter="all">All Tasks</button>
+            <button type="button" class="pill-filter" data-filter="active">Active</button>
+            <button type="button" class="pill-filter" data-filter="completed">Completed</button>
+        </div>
+
+        <ul id="project-tasks-list" class="clean-task-list"></ul>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const urlParams = new URLSearchParams(window.location.search);
+let selectedId = urlParams.get("id") ? Number(urlParams.get("id")) : null;
+let allProjects = [];
+let currentTasks = [];
+let taskFilter = "all";
+
+const defaultRoot = localStorage.getItem("devtrack_default_root");
+if (defaultRoot) {
+    document.getElementById("proj-path").placeholder = `${defaultRoot}\\my-new-app`;
+}
+
+document.getElementById("toggle-create-project").addEventListener("click", () => {
+    document.getElementById("create-project-drawer").classList.remove("hidden");
+});
+document.getElementById("close-create-project").addEventListener("click", () => {
+    document.getElementById("create-project-drawer").classList.add("hidden");
+});
+
+document.getElementById("create-project-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            name: document.getElementById("proj-name").value.trim(),
+            root_path: document.getElementById("proj-path").value.trim(),
+            category: document.getElementById("proj-category").value.trim() || "Web App",
+            color: document.getElementById("proj-color").value,
+        }),
+    });
+    const data = await res.json();
+    if (!res.ok) return alert(data.error || "Failed to create project.");
+    e.target.reset();
+    document.getElementById("create-project-drawer").classList.add("hidden");
+    selectedId = data.id;
+    await fetchProjects();
+});
+
+async function fetchProjects() {
+    const res = await fetch("/api/projects");
+    allProjects = await res.json();
+    document.getElementById("projects-count").textContent = allProjects.length;
+
+    const container = document.getElementById("projects-cards-list");
+    container.innerHTML = "";
+
+    if (!allProjects.length) {
+        container.innerHTML = `<p class="mono-muted">No projects yet. Click <strong>+ Create New Project</strong> above.</p>`;
+        document.getElementById("selected-proj-actions").style.display = "none";
+        document.getElementById("add-task-form").classList.add("hidden");
+        return;
+    }
+
+    if (!selectedId || !allProjects.some((p) => p.id === selectedId)) {
+        selectedId = allProjects[0].id;
+    }
+
+    allProjects.forEach((p) => {
+        const div = document.createElement("div");
+        div.className = `proj-select-card ${p.id === selectedId ? "active" : ""}`;
+        div.innerHTML = `
+            <div class="proj-badge-row">
+                <span class="color-dot" style="background:${p.color}"></span>
+                <strong>${p.name}</strong>
+            </div>
+            <span class="mono-muted">${p.completed_tasks}/${p.total_tasks} · ${p.completion_pct}%</span>
+        `;
+        div.addEventListener("click", () => selectWorkspace(p.id));
+        container.appendChild(div);
+    });
+
+    await selectWorkspace(selectedId);
+}
+
+async function selectWorkspace(id) {
+    selectedId = id;
+    const proj = allProjects.find((p) => p.id === id);
+    if (!proj) return;
+
+    document.querySelectorAll(".proj-select-card").forEach((el, i) => {
+        el.classList.toggle("active", allProjects[i].id === id);
+    });
+
+    document.getElementById("selected-proj-title").textContent = proj.name;
+    document.getElementById("selected-proj-path").textContent = proj.root_path;
+    document.getElementById("selected-proj-actions").style.display = "flex";
+    document.getElementById("open-in-editor-link").href = `/editor?id=${proj.id}`;
+    document.getElementById("add-task-form").classList.remove("hidden");
+
+    const res = await fetch(`/api/projects/${id}/tasks`);
+    currentTasks = await res.json();
+    renderTasks();
+}
+
+function renderTasks() {
+    const list = document.getElementById("project-tasks-list");
+    list.innerHTML = "";
+
+    const filtered = currentTasks.filter((t) => {
+        if (taskFilter === "active") return t.status !== "completed";
+        if (taskFilter === "completed") return t.status === "completed";
+        return true;
+    });
+
+    if (!filtered.length) {
+        list.innerHTML = `<li class="mono-muted">No tasks in this filter.</li>`;
+        return;
+    }
+
+    filtered.forEach((t) => {
+        const done = t.status === "completed";
+        const li = document.createElement("li");
+        li.className = `clean-task-row ${done ? "done" : ""}`;
+        li.innerHTML = `
+            <label class="task-check-label">
+                <input type="checkbox" ${done ? "checked" : ""} />
+                <span>${t.title}</span>
+            </label>
+            <div class="task-row-right">
+                <span class="prio-badge prio-${t.priority}">${t.priority}</span>
+                <button type="button" class="btn-ghost-danger">Delete</button>
+            </div>
+        `;
+        li.querySelector("input").addEventListener("change", async (e) => {
+            await fetch(`/api/tasks/${t.id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status: e.target.checked ? "completed" : "todo" }),
+            });
+            await fetchProjects();
+        });
+        li.querySelector("button").addEventListener("click", async () => {
+            await fetch(`/api/tasks/${t.id}`, { method: "DELETE" });
+            await fetchProjects();
+        });
+        list.appendChild(li);
+    });
+}
+
+document.getElementById("add-task-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!selectedId) return;
+    const input = document.getElementById("new-task-title");
+    await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            project_id: selectedId,
+            title: input.value.trim(),
+            priority: document.getElementById("new-task-priority").value,
+        }),
+    });
+    input.value = "";
+    await fetchProjects();
+});
+
+document.getElementById("delete-project-btn").addEventListener("click", async () => {
+    if (!selectedId) return;
+    if (!confirm("Remove this project from DevTrack? (Your actual files on disk will stay safe.)")) return;
+    await fetch(`/api/projects/${selectedId}`, { method: "DELETE" });
+    selectedId = null;
+    await fetchProjects();
+});
+
+document.querySelectorAll(".pill-filter").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        document.querySelectorAll(".pill-filter").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        taskFilter = btn.dataset.filter;
+        renderTasks();
+    });
+});
+
+fetchProjects();
+</script>
+{% endblock %}
