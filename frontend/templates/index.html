@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DevTrack — Local Developer Workspace</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-dot"></span>
+            <h1>DevTrack</h1>
+            <span class="badge">Local-First</span>
+        </div>
+        <div class="user-pill" id="user-greeting">Loading workspace...</div>
+    </header>
+
+    <main class="container">
+        <section class="stats-bar" id="stats-bar">
+            <div class="stat-card">
+                <span class="stat-label">Active Projects</span>
+                <strong class="stat-value" id="stat-projects">0</strong>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Total Tasks</span>
+                <strong class="stat-value" id="stat-total-tasks">0</strong>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Completed</span>
+                <strong class="stat-value" id="stat-completed-tasks">0</strong>
+            </div>
+        </section>
+
+        <div class="workspace-grid">
+            <section class="panel">
+                <div class="panel-header panel-header-row">
+                    <h2>Projects</h2>
+                    <button type="button" id="toggle-project-form-btn" class="secondary-btn">+ New</button>
+                </div>
+
+                <form id="new-project-form" class="project-form hidden">
+                    <input type="text" id="proj-name-input" placeholder="Project name (e.g. Portfolio API)" required />
+                    <input type="text" id="proj-path-input" placeholder="Root path (e.g. C:\Users\azamk\Desktop\DevTrack\workspace\api)" required />
+                    <div class="form-row">
+                        <input type="text" id="proj-category-input" placeholder="Category (e.g. Web App)" value="Web App" />
+                        <input type="color" id="proj-color-input" value="#3b82f6" title="Accent color" />
+                    </div>
+                    <input type="date" id="proj-deadline-input" />
+                    <button type="submit" class="primary-btn">Create Project</button>
+                </form>
+
+                <div id="projects-list" class="projects-list"></div>
+            </section>
+
+            <section class="panel">
+                <div class="panel-header">
+                    <h2 id="active-project-title">Select a Project</h2>
+                    <span class="path-tag" id="active-project-path"></span>
+                </div>
+
+                <form id="new-task-form" class="task-form hidden">
+                    <input type="text" id="task-title-input" placeholder="Add a new task..." required />
+                    <select id="task-priority-select">
+                        <option value="low">Low</option>
+                        <option value="medium" selected>Medium</option>
+                        <option value="high">High</option>
+                        <option value="urgent">Urgent</option>
+                    </select>
+                    <button type="submit">Add Task</button>
+                </form>
+
+                <ul id="tasks-list" class="tasks-list"></ul>
+
+                <div class="files-section">
+                    <div class="files-header">
+                        <div>
+                            <h3>Workspace Files</h3>
+                            <span class="path-tag" id="files-breadcrumb">/</span>
+                        </div>
+                        <span class="project-meta" id="files-status"></span>
+                    </div>
+                    <ul id="files-list" class="files-list"></ul>
+
+                    <div id="file-viewer" class="file-viewer hidden">
+                        <div class="file-viewer-header">
+                            <div class="editor-title-group">
+                                <span id="viewer-filename"></span>
+                                <span id="editor-dirty-badge" class="dirty-badge hidden">Unsaved</span>
+                            </div>
+                            <div class="editor-actions">
+                                <span id="editor-save-status" class="project-meta"></span>
+                                <button type="button" id="save-file-btn" class="primary-btn editor-save-btn">Save</button>
+                                <button type="button" id="close-viewer-btn" class="secondary-btn">Close</button>
+                            </div>
+                        </div>
+                        <textarea id="viewer-editor" class="code-editor" spellcheck="false"></textarea>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

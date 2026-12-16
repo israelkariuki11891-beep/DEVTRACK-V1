@@ -1,0 +1,14 @@
+﻿# Python virtual environment & cache
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local SQLite database files (keep schema.sql, ignore live .db)
+database/*.db
+database/*.db-journal
+database/*.db-wal
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
