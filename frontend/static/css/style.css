@@ -1078,3 +1078,59 @@ input[type="color"] {
 
 .entry-btn:hover { color: var(--text-main); }
 .entry-btn.danger:hover { color: var(--danger); }
+/* Fix white vertical bar on the right of the Monaco editor container */
+.editor-container,
+.monaco-editor,
+.monaco-editor .overflow-guard,
+#editor-pane {
+  background-color: #1e1e1e !important;
+  overflow: hidden;
+}
+
+/* Dark custom scrollbar instead of default white */
+.editor-container::-webkit-scrollbar,
+#editor-pane::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.editor-container::-webkit-scrollbar-track,
+#editor-pane::-webkit-scrollbar-track {
+  background: #1e1e1e;
+}
+
+.editor-container::-webkit-scrollbar-thumb,
+#editor-pane::-webkit-scrollbar-thumb {
+  background: #424242;
+  border-radius: 4px;
+}
+/* Fix white vertical rectangle glitch in DevTrack Code Studio */
+.ide-editor-stage,
+.monaco-host {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    background-color: #0d1117 !important;
+    overflow: hidden;
+}
+
+.ide-welcome {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #0d1117 !important;
+    z-index: 2;
+}
+
+.monaco-container {
+    width: 100% !important;
+    height: 100% !important;
+    background-color: #0d1117 !important;
+}
+/* Hide Monaco minimap white rectangle glitch */
+.minimap,
+.minimap-decorations-layer,
+.minimap-shadow-visible {
+    display: none !important;
+}

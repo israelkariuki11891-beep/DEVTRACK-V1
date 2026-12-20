@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Terminal — DevTrack Studio{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
+{% endblock %}
+
+{% block content %}
+<div style="display:flex; flex-direction:column; height:calc(100vh - 48px); gap:12px;">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div>
+            <h1 style="margin:0; font-size:1.35rem;">PowerShell Terminal</h1>
+            <span style="font-size:0.85rem; opacity:0.75;">Standalone local shell (connected via Socket.IO)</span>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <button id="btn-restart" type="button" style="padding:8px 14px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.08); color:inherit; cursor:pointer;">Restart Shell</button>
+            <button id="btn-clear" type="button" style="padding:8px 14px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.08); color:inherit; cursor:pointer;">Clear</button>
+        </div>
+    </div>
+
+    <div id="standalone-terminal" style="flex:1; background:#0d1117; border-radius:12px; padding:12px; border:1px solid rgba(255,255,255,0.1); overflow:hidden;"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script>
+    const term = new Terminal({
+        cursorBlink: true,
+        fontFamily: "'JetBrains Mono', monospace",
+        fontSize: 14,
+        theme: { background: "#0d1117", foreground: "#e6edf3" }
+    });
+    const fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById("standalone-terminal"));
+    fitAddon.fit();
+
+    const socket = io();
+
+    function startShell() {
+        fitAddon.fit();
+        socket.emit("term_start", { cols: term.cols, rows: term.rows });
+    }
+
+    socket.on("connect", () => startShell());
+    socket.on("term_output", (msg) => term.write(msg.data));
+    term.onData((data) => socket.emit("term_input", { data }));
+
+    window.addEventListener("resize", () => {
+        fitAddon.fit();
+        socket.emit("term_resize", { cols: term.cols, rows: term.rows });
+    });
+
+    document.getElementById("btn-restart").addEventListener("click", () => {
+        term.clear();
+        startShell();
+    });
+    document.getElementById("btn-clear").addEventListener("click", () => term.clear());
+</script>
+{% endblock %}

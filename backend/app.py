@@ -15,6 +15,7 @@ from flask import (
     url_for,
 )
 from flask_socketio import SocketIO, emit
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -131,6 +132,10 @@ def login_required(view_func):
     return wrapped
 
 
+def _get_reset_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(app.secret_key, salt="devtrack-password-reset")
+
+
 # ---------------------------------------------------------------------------
 # Auth & Pages
 # ---------------------------------------------------------------------------
@@ -206,6 +211,65 @@ def api_change_password():
     return jsonify({"updated": True})
 
 
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password_page():
+    if request.method == "POST":
+        email = (request.form.get("email") or "").strip().lower()
+        db = get_db()
+        user = db.execute("SELECT id, email FROM users WHERE email = ?", (email,)).fetchone()
+        if user:
+            token = _get_reset_serializer().dumps(user["email"])
+            reset_url = url_for("reset_password_page", token=token, _external=True)
+            print("\n" + "=" * 60)
+            print(f"[DEVTRACK PASSWORD RESET LINK for {user['email']}]")
+            print(reset_url)
+            print("=" * 60 + "\n")
+            return render_template(
+                "forgot_password.html",
+                message="Reset link generated! Check your Flask terminal console.",
+                reset_url=reset_url,
+            )
+        return render_template("forgot_password.html", error="No account found with that email.")
+    return render_template("forgot_password.html")
+
+
+@app.route("/reset-password/<token>", methods=["GET", "POST"])
+def reset_password_page(token):
+    try:
+        email = _get_reset_serializer().loads(token, max_age=900)  # 15 minutes
+    except SignatureExpired:
+        return render_template(
+            "reset_password.html",
+            error="This reset link has expired. Please request a new one.",
+            token=None,
+        )
+    except BadSignature:
+        return render_template(
+            "reset_password.html",
+            error="Invalid reset link.",
+            token=None,
+        )
+
+    if request.method == "POST":
+        new_pw = request.form.get("password") or ""
+        if len(new_pw) < 6:
+            return render_template(
+                "reset_password.html",
+                error="Password must be at least 6 characters.",
+                token=token,
+                email=email,
+            )
+        db = get_db()
+        db.execute(
+            "UPDATE users SET password_hash = ? WHERE email = ?",
+            (generate_password_hash(new_pw), email),
+        )
+        db.commit()
+        return redirect(url_for("login_page"))
+
+    return render_template("reset_password.html", token=token, email=email)
+
+
 @app.route("/")
 @login_required
 def dashboard_page():
@@ -222,6 +286,12 @@ def projects_page():
 @login_required
 def editor_page():
     return render_template("editor.html", user=current_user(), active_page="editor")
+
+
+@app.route("/terminal")
+@login_required
+def terminal_page():
+    return render_template("terminal.html", user=current_user(), active_page="terminal")
 
 
 @app.route("/settings")
@@ -620,4 +690,11 @@ def handle_disconnect():
 
 
 if __name__ == "__main__":
-    socketio.run(app, host="127.0.0.1", port=5000, debug=True, allow_unsafe_werkzeug=True)
+    socketio.run(
+        app,
+        host="127.0.0.1",
+        port=5000,
+        debug=True,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True,
+    )
