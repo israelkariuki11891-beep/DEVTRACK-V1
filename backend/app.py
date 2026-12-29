@@ -1,9 +1,13 @@
 import os
 import shutil
+import smtplib
 import sqlite3
 import threading
+from email.message import EmailMessage
 from functools import wraps
 from pathlib import Path
+
+from dotenv import load_dotenv
 from flask import (
     Flask,
     g,
@@ -25,6 +29,8 @@ except ImportError:
     PtyProcess = None
     HAS_WINPTY = False
 
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "database" / "devtrack.db"
 TEMPLATE_DIR = BASE_DIR / "frontend" / "templates"
@@ -38,8 +44,15 @@ app = Flask(
     template_folder=str(TEMPLATE_DIR),
     static_folder=str(STATIC_DIR),
 )
-app.secret_key = os.environ.get("DEVTRACK_SECRET_KEY", "devtrack-local-studio-secret-2026")
-socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*")
+secret_key = os.environ.get("DEVTRACK_SECRET_KEY")
+if not secret_key:
+    raise RuntimeError("Missing DEVTRACK_SECRET_KEY in .env")
+app.secret_key = secret_key
+
+ALLOWED_ORIGIN = os.environ.get("DEVTRACK_ALLOWED_ORIGIN", "http://127.0.0.1:5000")
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins=[ALLOWED_ORIGIN])
+
+reset_serializer = URLSafeTimedSerializer(app.secret_key)
 
 # Track active PowerShell PTY sessions keyed by Socket.IO sid
 TERMINALS = {}
@@ -132,10 +145,6 @@ def login_required(view_func):
     return wrapped
 
 
-def _get_reset_serializer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(app.secret_key, salt="devtrack-password-reset")
-
-
 # ---------------------------------------------------------------------------
 # Auth & Pages
 # ---------------------------------------------------------------------------
@@ -215,50 +224,60 @@ def api_change_password():
 def forgot_password_page():
     if request.method == "POST":
         email = (request.form.get("email") or "").strip().lower()
+        if not email:
+            return render_template("forgot_password.html", error="Please enter your email address.")
+
         db = get_db()
         user = db.execute("SELECT id, email FROM users WHERE email = ?", (email,)).fetchone()
         if user:
-            token = _get_reset_serializer().dumps(user["email"])
+            token = reset_serializer.dumps(user["email"], salt="password-reset")
             reset_url = url_for("reset_password_page", token=token, _external=True)
-            print("\n" + "=" * 60)
-            print(f"[DEVTRACK PASSWORD RESET LINK for {user['email']}]")
-            print(reset_url)
-            print("=" * 60 + "\n")
-            return render_template(
-                "forgot_password.html",
-                message="Reset link generated! Check your Flask terminal console.",
-                reset_url=reset_url,
-            )
-        return render_template("forgot_password.html", error="No account found with that email.")
+            try:
+                send_reset_email(user["email"], reset_url)
+            except Exception as exc:
+                return render_template("forgot_password.html", error=f"Failed to send email: {exc}")
+
+        return render_template(
+            "forgot_password.html",
+            message="If that account exists, a reset link has been sent to your email.",
+        )
+
     return render_template("forgot_password.html")
 
 
 @app.route("/reset-password/<token>", methods=["GET", "POST"])
 def reset_password_page(token):
     try:
-        email = _get_reset_serializer().loads(token, max_age=900)  # 15 minutes
+        email = reset_serializer.loads(token, salt="password-reset", max_age=3600)
     except SignatureExpired:
         return render_template(
             "reset_password.html",
             error="This reset link has expired. Please request a new one.",
-            token=None,
-        )
+        ), 400
     except BadSignature:
         return render_template(
             "reset_password.html",
             error="Invalid reset link.",
-            token=None,
-        )
+        ), 400
 
     if request.method == "POST":
-        new_pw = request.form.get("password") or ""
+        new_pw = request.form.get("password") or request.form.get("new_password") or ""
+        confirm_pw = request.form.get("confirm_password") or ""
         if len(new_pw) < 6:
             return render_template(
                 "reset_password.html",
                 error="Password must be at least 6 characters.",
-                token=token,
                 email=email,
-            )
+                token=token,
+            ), 400
+        if confirm_pw and new_pw != confirm_pw:
+            return render_template(
+                "reset_password.html",
+                error="Passwords do not match.",
+                email=email,
+                token=token,
+            ), 400
+
         db = get_db()
         db.execute(
             "UPDATE users SET password_hash = ? WHERE email = ?",
@@ -267,7 +286,81 @@ def reset_password_page(token):
         db.commit()
         return redirect(url_for("login_page"))
 
-    return render_template("reset_password.html", token=token, email=email)
+    return render_template("reset_password.html", email=email, token=token)
+
+
+def send_reset_email(to_email: str, reset_url: str):
+    host = os.environ.get("SMTP_HOST")
+    port = int(os.environ.get("SMTP_PORT", "587"))
+    user = os.environ.get("SMTP_USER")
+    password = os.environ.get("SMTP_PASSWORD")
+    sender = os.environ.get("SMTP_FROM", user)
+
+    if not all([host, user, password]):
+        raise RuntimeError("SMTP credentials are missing in .env")
+
+    msg = EmailMessage()
+    msg["Subject"] = "DevTrack Studio - Password Reset"
+    msg["From"] = sender
+    msg["To"] = to_email
+    msg.set_content(
+        f"Click the link below to reset your DevTrack password (expires in 1 hour):\n\n{reset_url}\n\n"
+        "If you did not request this, ignore this email."
+    )
+
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=15) as smtp:
+            smtp.login(user, password)
+            smtp.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=15) as smtp:
+            smtp.starttls()
+            smtp.login(user, password)
+            smtp.send_message(msg)
+
+
+@app.route("/api/auth/forgot-password", methods=["POST"])
+def api_forgot_password():
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    if not email:
+        return jsonify({"error": "Email is required."}), 400
+
+    db = get_db()
+    user = db.execute("SELECT id, email FROM users WHERE email = ?", (email,)).fetchone()
+    if user:
+        token = reset_serializer.dumps(user["email"], salt="password-reset")
+        reset_url = url_for("reset_password_page", token=token, _external=True)
+        try:
+            send_reset_email(user["email"], reset_url)
+        except Exception as exc:
+            return jsonify({"error": f"Failed to send email: {exc}"}), 500
+
+    return jsonify({"message": "If that account exists, a reset link has been sent."})
+
+
+@app.route("/api/auth/reset-password", methods=["POST"])
+def api_reset_password():
+    data = request.get_json(silent=True) or {}
+    token = data.get("token") or ""
+    new_pw = data.get("new_password") or ""
+    if len(new_pw) < 6:
+        return jsonify({"error": "Password must be at least 6 characters."}), 400
+
+    try:
+        email = reset_serializer.loads(token, salt="password-reset", max_age=3600)
+    except SignatureExpired:
+        return jsonify({"error": "Reset link has expired. Request a new one."}), 400
+    except BadSignature:
+        return jsonify({"error": "Invalid reset link."}), 400
+
+    db = get_db()
+    db.execute(
+        "UPDATE users SET password_hash = ? WHERE email = ?",
+        (generate_password_hash(new_pw), email),
+    )
+    db.commit()
+    return jsonify({"updated": True, "redirect": url_for("login_page")})
 
 
 @app.route("/")
@@ -690,11 +783,5 @@ def handle_disconnect():
 
 
 if __name__ == "__main__":
-    socketio.run(
-        app,
-        host="127.0.0.1",
-        port=5000,
-        debug=True,
-        use_reloader=False,
-        allow_unsafe_werkzeug=True,
-    )
+    is_debug = os.environ.get("DEVTRACK_DEBUG", "false").lower() == "true"
+    socketio.run(app, host="127.0.0.1", port=5000, debug=is_debug, allow_unsafe_werkzeug=is_debug)
