@@ -4,10 +4,13 @@ venv/
 __pycache__/
 *.py[cod]
 
-# Local SQLite database files (keep schema.sql, ignore live .db)
-database/*.db
-database/*.db-journal
-database/*.db-wal
+# Secrets & local environment config
+.env
+
+# Local SQLite database files anywhere in repo (keep schema.sql, ignore live .db)
+*.db
+*.db-journal
+*.db-wal
 
 # OS & editor junk
 .DS_Store
