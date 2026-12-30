@@ -10,7 +10,7 @@
     <div style="display:flex; justify-content:space-between; align-items:center;">
         <div>
             <h1 style="margin:0; font-size:1.35rem;">PowerShell Terminal</h1>
-            <span style="font-size:0.85rem; opacity:0.75;">Standalone local shell (connected via Socket.IO)</span>
+            <span style="font-size:0.85rem; opacity:0.75;">Standalone local shell (persistent across page switches)</span>
         </div>
         <div style="display:flex; gap:8px;">
             <button id="btn-restart" type="button" style="padding:8px 14px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.08); color:inherit; cursor:pointer;">Restart Shell</button>
@@ -27,6 +27,8 @@
 <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
 <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
 <script>
+    const TERM_ID = "standalone";
+
     const term = new Terminal({
         cursorBlink: true,
         fontFamily: "'JetBrains Mono', monospace",
@@ -40,12 +42,20 @@
 
     const socket = io();
 
-    function startShell() {
+    function connectShell(forceRestart = false) {
         fitAddon.fit();
-        socket.emit("term_start", { cols: term.cols, rows: term.rows });
+        socket.emit("term_start", {
+            term_id: TERM_ID,
+            cols: term.cols,
+            rows: term.rows,
+            force_restart: forceRestart
+        });
     }
 
-    socket.on("connect", () => startShell());
+    socket.on("connect", () => {
+        term.reset();
+        connectShell(false);
+    });
     socket.on("term_output", (msg) => term.write(msg.data));
     term.onData((data) => socket.emit("term_input", { data }));
 
@@ -55,8 +65,8 @@
     });
 
     document.getElementById("btn-restart").addEventListener("click", () => {
-        term.clear();
-        startShell();
+        term.reset();
+        connectShell(true);
     });
     document.getElementById("btn-clear").addEventListener("click", () => term.clear());
 </script>

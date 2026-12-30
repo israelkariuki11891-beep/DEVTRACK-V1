@@ -696,28 +696,63 @@ def write_project_file(project_id: int):
 # ---------------------------------------------------------------------------
 # Built-in PowerShell PTY over Socket.IO (Local-First)
 # ---------------------------------------------------------------------------
-def _stop_terminal(sid: str):
-    proc = TERMINALS.pop(sid, None)
-    if proc is not None:
+from collections import deque
+
+# Keyed by persistent term_id (NOT request.sid) so sessions survive page switches
+TERMINALS = {}          # term_id -> {"proc": PtyProcess, "buffer": deque, "sid": str | None}
+SID_TO_TERM = {}        # request.sid -> term_id
+TERMINAL_LOCK = threading.Lock()
+
+
+def _stop_terminal(term_id: str):
+    with TERMINAL_LOCK:
+        entry = TERMINALS.pop(term_id, None)
+    if entry is not None:
+        proc = entry["proc"]
         try:
             proc.terminate(force=True)
         except Exception:
             pass
 
 
-def _read_pty_loop(sid: str, proc):
-    while sid in TERMINALS and proc.isalive():
+def _read_pty_loop(term_id: str, proc):
+    while True:
+        with TERMINAL_LOCK:
+            entry = TERMINALS.get(term_id)
+            if not entry or entry["proc"] is not proc:
+                break
+        if not proc.isalive():
+            break
         try:
             output = proc.read(4096)
             if output:
-                socketio.emit("term_output", {"data": output}, to=sid)
+                with TERMINAL_LOCK:
+                    entry = TERMINALS.get(term_id)
+                    if not entry or entry["proc"] is not proc:
+                        break
+                    entry["buffer"].append(output)
+                    target_sid = entry["sid"]
+                if target_sid:
+                    socketio.emit("term_output", {"data": output}, to=target_sid)
         except EOFError:
             break
         except Exception:
             break
-    if sid in TERMINALS:
-        socketio.emit("term_output", {"data": "\r\n\x1b[33m[PowerShell session ended]\x1b[0m\r\n"}, to=sid)
-        TERMINALS.pop(sid, None)
+
+    with TERMINAL_LOCK:
+        entry = TERMINALS.get(term_id)
+        if entry and entry["proc"] is proc:
+            target_sid = entry["sid"]
+            TERMINALS.pop(term_id, None)
+        else:
+            target_sid = None
+
+    if target_sid:
+        socketio.emit(
+            "term_output",
+            {"data": "\r\n\x1b[33m[PowerShell session ended]\x1b[0m\r\n"},
+            to=target_sid,
+        )
 
 
 @socketio.on("term_start")
@@ -729,13 +764,37 @@ def handle_term_start(data):
         emit("term_output", {"data": "\r\n\x1b[31mpywinpty is not installed. Run: pip install pywinpty\x1b[0m\r\n"})
         return
 
+    payload = data or {}
     sid = request.sid
-    _stop_terminal(sid)
+    term_id = (payload.get("term_id") or "default").strip()
+    force_restart = bool(payload.get("force_restart", False))
+    cols = max(20, int(payload.get("cols") or 100))
+    rows = max(5, int(payload.get("rows") or 18))
 
-    project_id = (data or {}).get("project_id")
-    cols = int((data or {}).get("cols") or 100)
-    rows = int((data or {}).get("rows") or 18)
+    if force_restart:
+        _stop_terminal(term_id)
 
+    with TERMINAL_LOCK:
+        SID_TO_TERM[sid] = term_id
+        existing = TERMINALS.get(term_id)
+        if existing and existing["proc"].isalive():
+            existing["sid"] = sid
+            replay = "".join(existing["buffer"])
+            proc = existing["proc"]
+            reattached = True
+        else:
+            reattached = False
+
+    if reattached:
+        try:
+            proc.setwinsize(rows, cols)
+        except Exception:
+            pass
+        if replay:
+            emit("term_output", {"data": replay})
+        return
+
+    project_id = payload.get("project_id")
     cwd = str(BASE_DIR)
     if project_id:
         conn = sqlite3.connect(DB_PATH)
@@ -751,14 +810,24 @@ def handle_term_start(data):
         emit("term_output", {"data": f"\r\n\x1b[31mFailed to launch PowerShell: {exc}\x1b[0m\r\n"})
         return
 
-    TERMINALS[sid] = proc
-    t = threading.Thread(target=_read_pty_loop, args=(sid, proc), daemon=True)
+    with TERMINAL_LOCK:
+        TERMINALS[term_id] = {
+            "proc": proc,
+            "buffer": deque(maxlen=2000),
+            "sid": sid,
+        }
+        SID_TO_TERM[sid] = term_id
+
+    t = threading.Thread(target=_read_pty_loop, args=(term_id, proc), daemon=True)
     t.start()
 
 
 @socketio.on("term_input")
 def handle_term_input(data):
-    proc = TERMINALS.get(request.sid)
+    with TERMINAL_LOCK:
+        term_id = SID_TO_TERM.get(request.sid)
+        entry = TERMINALS.get(term_id) if term_id else None
+        proc = entry["proc"] if entry else None
     if proc and proc.isalive():
         text = (data or {}).get("data", "")
         if text:
@@ -767,7 +836,10 @@ def handle_term_input(data):
 
 @socketio.on("term_resize")
 def handle_term_resize(data):
-    proc = TERMINALS.get(request.sid)
+    with TERMINAL_LOCK:
+        term_id = SID_TO_TERM.get(request.sid)
+        entry = TERMINALS.get(term_id) if term_id else None
+        proc = entry["proc"] if entry else None
     if proc and proc.isalive():
         cols = max(20, int((data or {}).get("cols") or 100))
         rows = max(5, int((data or {}).get("rows") or 18))
@@ -779,9 +851,9 @@ def handle_term_resize(data):
 
 @socketio.on("disconnect")
 def handle_disconnect():
-    _stop_terminal(request.sid)
-
-
-if __name__ == "__main__":
-    is_debug = os.environ.get("DEVTRACK_DEBUG", "false").lower() == "true"
-    socketio.run(app, host="127.0.0.1", port=5000, debug=is_debug, allow_unsafe_werkzeug=is_debug)
+    # Only detach the browser socket; keep PowerShell alive in the background
+    with TERMINAL_LOCK:
+        term_id = SID_TO_TERM.pop(request.sid, None)
+        entry = TERMINALS.get(term_id) if term_id else None
+        if entry and entry["sid"] == request.sid:
+            entry["sid"] = None
