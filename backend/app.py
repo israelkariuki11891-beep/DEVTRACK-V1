@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import smtplib
 import sqlite3
@@ -28,6 +29,7 @@ try:
 except ImportError:
     PtyProcess = None
     HAS_WINPTY = False
+    ANSI_QUERY_RE = re.compile(r"\x1b\[[?>]?[\d;]*[cn]")
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -699,6 +701,9 @@ def write_project_file(project_id: int):
 # Built-in PowerShell PTY over Socket.IO (Local-First)
 # ---------------------------------------------------------------------------
 from collections import deque
+import re
+
+ANSI_QUERY_RE = re.compile(r"\x1b\[[?>]?[\d;]*[cn]")
 
 # Keyed by persistent term_id (NOT request.sid) so sessions survive page switches
 TERMINALS = {}          # term_id -> {"proc": PtyProcess, "buffer": deque, "sid": str | None}
@@ -781,7 +786,7 @@ def handle_term_start(data):
         existing = TERMINALS.get(term_id)
         if existing and existing["proc"].isalive():
             existing["sid"] = sid
-            replay = "".join(existing["buffer"])
+            replay = ANSI_QUERY_RE.sub("", "".join(existing["buffer"]))
             proc = existing["proc"]
             reattached = True
         else:

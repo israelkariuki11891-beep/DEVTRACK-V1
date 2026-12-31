@@ -57,7 +57,11 @@
         connectShell(false);
     });
     socket.on("term_output", (msg) => term.write(msg.data));
-    term.onData((data) => socket.emit("term_input", { data }));
+   term.onData((data) => {
+    // Ignore xterm's automatic VT100 Device Attributes reply (shows up as [?1;2c)
+    if (/^\x1b\[\?[\d;]*c$/.test(data)) return;
+    socket.emit("term_input", { term_id: termId, data });
+});
 
     window.addEventListener("resize", () => {
         fitAddon.fit();
