@@ -1045,11 +1045,50 @@ input[type="color"] {
 }
 
 .terminal-panel {
-    height: 230px;
+    height: 240px;
     border-top: 1px solid var(--border);
     background: #060912;
     display: flex;
     flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.xterm-container {
+    flex: 1;
+    min-height: 0;
+    padding: 0.35rem 0.25rem 0.35rem 0.5rem;
+    overflow: hidden;
+}
+
+/* Give the terminal screen space away from the scrollbar */
+.xterm-container .xterm {
+    height: 100%;
+    padding-right: 10px;
+}
+
+/* Replace the bright white default scrollbar with a slim dark one */
+.xterm-container .xterm-viewport {
+    overflow-y: auto !important;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #060912;
+}
+
+.xterm-container .xterm-viewport::-webkit-scrollbar {
+    width: 8px;
+}
+
+.xterm-container .xterm-viewport::-webkit-scrollbar-track {
+    background: #060912;
+}
+
+.xterm-container .xterm-viewport::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 4px;
+}
+
+.xterm-container .xterm-viewport::-webkit-scrollbar-thumb:hover {
+    background: #475569;
 }
 
 .terminal-header {
