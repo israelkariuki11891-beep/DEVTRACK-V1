@@ -59,10 +59,11 @@ if __name__ == "__main__":
             )
 
     webview.create_window(
-        title="DevTrack Studio",
-        url=URL,
-        width=1360,
-        height=860,
-        min_size=(960, 620),
-    )
+    "DevTrack Studio",
+    url=URL,
+    width=1280,
+    height=800,
+    min_size=(480, 520),  # <-- change this line
+    resizable=True,
+)
     webview.start()

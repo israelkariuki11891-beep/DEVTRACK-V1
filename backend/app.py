@@ -48,6 +48,8 @@ secret_key = os.environ.get("DEVTRACK_SECRET_KEY")
 if not secret_key:
     raise RuntimeError("Missing DEVTRACK_SECRET_KEY in .env")
 app.secret_key = secret_key
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 ALLOWED_ORIGIN = os.environ.get("DEVTRACK_ALLOWED_ORIGIN", "http://127.0.0.1:5000")
 socketio = SocketIO(app, async_mode="threading", cors_allowed_origins=[ALLOWED_ORIGIN])

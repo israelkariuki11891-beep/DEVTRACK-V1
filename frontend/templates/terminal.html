@@ -63,6 +63,11 @@
         fitAddon.fit();
         socket.emit("term_resize", { cols: term.cols, rows: term.rows });
     });
+    const termContainer = document.getElementById("standalone-terminal");
+new ResizeObserver(() => {
+    fitAddon.fit();
+    socket.emit("term_resize", { cols: term.cols, rows: term.rows });
+}).observe(termContainer);
 
     document.getElementById("btn-restart").addEventListener("click", () => {
         term.reset();
