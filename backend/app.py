@@ -864,3 +864,14 @@ def handle_disconnect():
         entry = TERMINALS.get(term_id) if term_id else None
         if entry and entry["sid"] == request.sid:
             entry["sid"] = None
+
+
+if __name__ == "__main__":
+    socketio.run(
+        app,
+        host="127.0.0.1",
+        port=5000,
+        debug=False,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True,
+    )
