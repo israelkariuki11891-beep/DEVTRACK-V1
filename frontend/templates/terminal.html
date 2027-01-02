@@ -23,6 +23,20 @@
 
     <div id="standalone-terminal" style="flex:1; min-height:0; background:#0d1117; border-radius:12px; padding:12px; border:1px solid rgba(255,255,255,0.1); overflow:hidden;"></div>
 </div>
+
+<!-- Multi-line paste confirmation modal -->
+<div id="pasteWarningModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.65); z-index:9999; align-items:center; justify-content:center;">
+    <div style="background:#1e1e2e; border:1px solid #3a3a52; border-radius:10px; padding:20px; width:420px; max-width:92%; color:#e6e6f0; font-family:inherit; box-shadow:0 12px 32px rgba(0,0,0,0.5);">
+        <h3 style="margin:0 0 8px; font-size:16px;">Multi-line Paste Detected</h3>
+        <p id="pasteWarningDesc" style="margin:0 0 12px; font-size:13px; color:#a6adc8;"></p>
+        <pre id="pastePreview" style="background:#11111b; border:1px solid #313244; border-radius:6px; padding:10px; font-size:12px; max-height:130px; overflow:auto; margin:0 0 16px; white-space:pre-wrap;"></pre>
+        <div style="display:flex; gap:8px; justify-content:flex-end;">
+            <button id="pasteCancelBtn" type="button" style="padding:6px 12px; border-radius:6px; border:1px solid #45475a; background:transparent; color:#cdd6f4; cursor:pointer;">Cancel</button>
+            <button id="pasteOneLineBtn" type="button" style="padding:6px 12px; border-radius:6px; border:none; background:#6c5ce7; color:#fff; cursor:pointer; font-weight:600;">Paste as One Line</button>
+            <button id="pasteMultiBtn" type="button" style="padding:6px 12px; border-radius:6px; border:1px solid #585b70; background:#313244; color:#cdd6f4; cursor:pointer;">Paste Anyway</button>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -38,10 +52,69 @@
     }
 
     let activeTermId = tabs[0].id;
-    const instances = {}; // term_id -> { term, fitAddon, wrap }
+    const instances = {};
     const container = document.getElementById("standalone-terminal");
     const tabsBar = document.getElementById("term-tabs");
     const socket = io();
+
+    // --- Multi-line Paste Guard ---
+    let pendingPaste = null;
+    const pasteModal = document.getElementById("pasteWarningModal");
+    const pasteDesc = document.getElementById("pasteWarningDesc");
+    const pastePreview = document.getElementById("pastePreview");
+
+    function handleTerminalPaste(termId, rawText) {
+        if (!rawText) return;
+
+        const normalized = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n+$/, "");
+        const lines = normalized.split("\n");
+
+        if (lines.length <= 1) {
+            socket.emit("term_input", { term_id: termId, data: rawText });
+            return;
+        }
+
+        pasteDesc.textContent = `You are about to paste ${lines.length} lines into the terminal.`;
+        pastePreview.textContent = normalized;
+        pasteModal.style.display = "flex";
+        pendingPaste = { termId, normalized };
+    }
+
+    function closePasteModal() {
+        pasteModal.style.display = "none";
+        if (pendingPaste) {
+            instances[pendingPaste.termId]?.term.focus();
+        }
+        pendingPaste = null;
+    }
+
+    document.getElementById("pasteCancelBtn").addEventListener("click", closePasteModal);
+
+    document.getElementById("pasteMultiBtn").addEventListener("click", () => {
+        if (pendingPaste) {
+            socket.emit("term_input", {
+                term_id: pendingPaste.termId,
+                data: pendingPaste.normalized.replace(/\n/g, "\r\n")
+            });
+        }
+        closePasteModal();
+    });
+
+    document.getElementById("pasteOneLineBtn").addEventListener("click", () => {
+        if (pendingPaste) {
+            const oneLine = pendingPaste.normalized
+                .split("\n")
+                .map((line) => line.replace(/^\s*>>\s*/, "").trim())
+                .filter(Boolean)
+                .join("; ");
+            socket.emit("term_input", {
+                term_id: pendingPaste.termId,
+                data: oneLine
+            });
+        }
+        closePasteModal();
+    });
+    // --- End Multi-line Paste Guard ---
 
     function saveTabs() {
         sessionStorage.setItem(TABS_KEY, JSON.stringify(tabs));
@@ -87,7 +160,15 @@
         term.loadAddon(fitAddon);
         term.open(wrap);
 
-        // Smart Ctrl+C (copy if selected, else interrupt), Ctrl+Shift+C (copy), Ctrl+V (let native paste run once)
+        // Block native browser paste so it never bypasses the modal
+        wrap.addEventListener("paste", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const text = (e.clipboardData || window.clipboardData).getData("text");
+            handleTerminalPaste(termId, text);
+        }, true);
+
+        // Smart Ctrl+C, Ctrl+Shift+C, and Ctrl+V
         term.attachCustomKeyEventHandler((e) => {
             if (e.type !== "keydown") return true;
             const key = e.key.toLowerCase();
@@ -107,6 +188,10 @@
             }
 
             if (e.ctrlKey && key === "v") {
+                e.preventDefault();
+                navigator.clipboard.readText().then((text) => {
+                    handleTerminalPaste(termId, text);
+                });
                 return false;
             }
 
@@ -121,7 +206,7 @@
                 term.clearSelection();
             } else {
                 navigator.clipboard.readText().then((text) => {
-                    if (text) socket.emit("term_input", { term_id: termId, data: text });
+                    handleTerminalPaste(termId, text);
                 });
             }
         });
