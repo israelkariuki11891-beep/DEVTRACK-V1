@@ -161,8 +161,8 @@
     });
 
     socket.on("term_output", (msg) => {
-        const targetId = msg.term_id || activeTermId;
-        instances[targetId]?.term.write(msg.data);
+        if (!msg.term_id) return;
+        instances[msg.term_id]?.term.write(msg.data);
     });
 
     document.getElementById("btn-new").addEventListener("click", () => {
