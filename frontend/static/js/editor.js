@@ -88,13 +88,57 @@ function initTerminal() {
     });
     fitAddon = new FitAddon.FitAddon();
     term.loadAddon(fitAddon);
-    term.open(document.getElementById("xterm-container"));
+
+    const container = document.getElementById("xterm-container");
+    term.open(container);
     fitAddon.fit();
+
+    // Smart Ctrl+C (copy if highlighted, else interrupt), Ctrl+Shift+C (copy), Ctrl+V (let native paste run once)
+    term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== "keydown") return true;
+        const key = e.key.toLowerCase();
+
+        if (e.ctrlKey && !e.shiftKey && key === "c" && term.hasSelection()) {
+            navigator.clipboard.writeText(term.getSelection());
+            term.clearSelection();
+            return false;
+        }
+
+        if (e.ctrlKey && e.shiftKey && key === "c") {
+            if (term.hasSelection()) {
+                navigator.clipboard.writeText(term.getSelection());
+                term.clearSelection();
+            }
+            return false;
+        }
+
+        if (e.ctrlKey && key === "v") {
+            return false;
+        }
+
+        return true;
+    });
+
+    // Right-click: copy if highlighted, otherwise paste
+    container.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        if (term.hasSelection()) {
+            navigator.clipboard.writeText(term.getSelection());
+            term.clearSelection();
+        } else {
+            navigator.clipboard.readText().then((text) => {
+                if (text) socket.emit("term_input", { data: text });
+            });
+        }
+    });
 
     socket = io();
     socket.on("connect", () => startShellForActiveProject());
     socket.on("term_output", (msg) => term.write(msg.data));
-    term.onData((data) => socket.emit("term_input", { data }));
+    term.onData((data) => {
+        if (/^\x1b\[\?[\d;]*c$/.test(data)) return;
+        socket.emit("term_input", { data });
+    });
 
     window.addEventListener("resize", () => {
         if (termOpen && fitAddon) {

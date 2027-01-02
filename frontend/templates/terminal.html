@@ -87,6 +87,45 @@
         term.loadAddon(fitAddon);
         term.open(wrap);
 
+        // Smart Ctrl+C (copy if selected, else interrupt), Ctrl+Shift+C (copy), Ctrl+V (let native paste run once)
+        term.attachCustomKeyEventHandler((e) => {
+            if (e.type !== "keydown") return true;
+            const key = e.key.toLowerCase();
+
+            if (e.ctrlKey && !e.shiftKey && key === "c" && term.hasSelection()) {
+                navigator.clipboard.writeText(term.getSelection());
+                term.clearSelection();
+                return false;
+            }
+
+            if (e.ctrlKey && e.shiftKey && key === "c") {
+                if (term.hasSelection()) {
+                    navigator.clipboard.writeText(term.getSelection());
+                    term.clearSelection();
+                }
+                return false;
+            }
+
+            if (e.ctrlKey && key === "v") {
+                return false;
+            }
+
+            return true;
+        });
+
+        // Right-click: copy if highlighted, otherwise paste
+        wrap.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            if (term.hasSelection()) {
+                navigator.clipboard.writeText(term.getSelection());
+                term.clearSelection();
+            } else {
+                navigator.clipboard.readText().then((text) => {
+                    if (text) socket.emit("term_input", { term_id: termId, data: text });
+                });
+            }
+        });
+
         term.onData((data) => {
             if (/^\x1b\[\?[\d;]*c$/.test(data)) return;
             socket.emit("term_input", { term_id: termId, data });
