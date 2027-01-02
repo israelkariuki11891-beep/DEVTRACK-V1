@@ -1223,3 +1223,16 @@ input[type="color"] {
 .minimap-shadow-visible {
     display: none !important;
 }
+.xterm-viewport {
+    overflow-y: auto !important;
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+}
+.xterm-viewport::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+}
+.xterm {
+    padding-right: 4px;
+}

@@ -10,15 +10,18 @@
     <div style="display:flex; justify-content:space-between; align-items:center;">
         <div>
             <h1 style="margin:0; font-size:1.35rem;">PowerShell Terminal</h1>
-            <span style="font-size:0.85rem; opacity:0.75;">Standalone local shell (persistent across page switches)</span>
+            <span style="font-size:0.85rem; opacity:0.75;">Standalone local shells (persistent across page switches)</span>
         </div>
         <div style="display:flex; gap:8px;">
+            <button id="btn-new" type="button" style="padding:8px 14px; border-radius:8px; border:1px solid rgba(99,102,241,0.5); background:rgba(99,102,241,0.2); color:inherit; cursor:pointer;">+ New Terminal</button>
             <button id="btn-restart" type="button" style="padding:8px 14px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.08); color:inherit; cursor:pointer;">Restart Shell</button>
             <button id="btn-clear" type="button" style="padding:8px 14px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.08); color:inherit; cursor:pointer;">Clear</button>
         </div>
     </div>
 
-    <div id="standalone-terminal" style="flex:1; background:#0d1117; border-radius:12px; padding:12px; border:1px solid rgba(255,255,255,0.1); overflow:hidden;"></div>
+    <div id="term-tabs" style="display:flex; gap:6px; overflow-x:auto; padding-bottom:2px;"></div>
+
+    <div id="standalone-terminal" style="flex:1; min-height:0; background:#0d1117; border-radius:12px; padding:12px; border:1px solid rgba(255,255,255,0.1); overflow:hidden;"></div>
 </div>
 {% endblock %}
 
@@ -27,56 +30,165 @@
 <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
 <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
 <script>
-    const TERM_ID = "standalone";
+    const TABS_KEY = "devtrack_standalone_tabs_v1";
+    let tabs = JSON.parse(sessionStorage.getItem(TABS_KEY) || "[]");
+    if (!tabs.length) {
+        tabs = [{ id: "standalone", title: "Terminal 1" }];
+        sessionStorage.setItem(TABS_KEY, JSON.stringify(tabs));
+    }
 
-    const term = new Terminal({
-        cursorBlink: true,
-        fontFamily: "'JetBrains Mono', monospace",
-        fontSize: 14,
-        theme: { background: "#0d1117", foreground: "#e6edf3" }
-    });
-    const fitAddon = new FitAddon.FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(document.getElementById("standalone-terminal"));
-    fitAddon.fit();
-
+    let activeTermId = tabs[0].id;
+    const instances = {}; // term_id -> { term, fitAddon, wrap }
+    const container = document.getElementById("standalone-terminal");
+    const tabsBar = document.getElementById("term-tabs");
     const socket = io();
 
-    function connectShell(forceRestart = false) {
-        fitAddon.fit();
+    function saveTabs() {
+        sessionStorage.setItem(TABS_KEY, JSON.stringify(tabs));
+    }
+
+    function renderTabs() {
+        tabsBar.innerHTML = "";
+        tabs.forEach((t) => {
+            const isActive = t.id === activeTermId;
+            const pill = document.createElement("div");
+            pill.style.cssText = `
+                display:flex; align-items:center; gap:8px; padding:6px 12px;
+                border-radius:8px; cursor:pointer; font-size:0.82rem; white-space:nowrap;
+                background:${isActive ? "rgba(99,102,241,0.28)" : "rgba(255,255,255,0.06)"};
+                border:1px solid ${isActive ? "rgba(99,102,241,0.65)" : "rgba(255,255,255,0.12)"};
+                color:${isActive ? "#fff" : "rgba(255,255,255,0.72)"};
+            `;
+            pill.innerHTML = `<span>${t.title}</span>${tabs.length > 1 ? '<span class="close-tab" style="opacity:0.75; font-weight:bold;">×</span>' : ""}`;
+            pill.addEventListener("click", (e) => {
+                if (e.target.classList.contains("close-tab")) {
+                    closeTab(t.id);
+                    return;
+                }
+                switchTab(t.id);
+            });
+            tabsBar.appendChild(pill);
+        });
+    }
+
+    function createInstance(termId) {
+        const wrap = document.createElement("div");
+        wrap.style.cssText = "width:100%; height:100%; display:none;";
+        container.appendChild(wrap);
+
+        const term = new Terminal({
+            cursorBlink: true,
+            scrollback: 2000,
+            fontFamily: "'JetBrains Mono', monospace",
+            fontSize: 14,
+            theme: { background: "#0d1117", foreground: "#e6edf3" }
+        });
+        const fitAddon = new FitAddon.FitAddon();
+        term.loadAddon(fitAddon);
+        term.open(wrap);
+
+        term.onData((data) => {
+            if (/^\x1b\[\?[\d;]*c$/.test(data)) return;
+            socket.emit("term_input", { term_id: termId, data });
+        });
+
+        instances[termId] = { term, fitAddon, wrap };
+    }
+
+    function connectShell(termId, forceRestart = false) {
+        const inst = instances[termId];
+        if (!inst) return;
+        inst.fitAddon.fit();
         socket.emit("term_start", {
-            term_id: TERM_ID,
-            cols: term.cols,
-            rows: term.rows,
+            term_id: termId,
+            cols: inst.term.cols,
+            rows: inst.term.rows,
             force_restart: forceRestart
         });
     }
 
-    socket.on("connect", () => {
-        term.reset();
-        connectShell(false);
-    });
-    socket.on("term_output", (msg) => term.write(msg.data));
-   term.onData((data) => {
-    // Ignore xterm's automatic VT100 Device Attributes reply (shows up as [?1;2c)
-    if (/^\x1b\[\?[\d;]*c$/.test(data)) return;
-    socket.emit("term_input", { data });
-});
+    function fitActive() {
+        const inst = instances[activeTermId];
+        if (!inst || inst.wrap.style.display === "none") return;
+        requestAnimationFrame(() => {
+            inst.fitAddon.fit();
+            socket.emit("term_resize", {
+                term_id: activeTermId,
+                cols: inst.term.cols,
+                rows: inst.term.rows
+            });
+        });
+    }
 
-    window.addEventListener("resize", () => {
-        fitAddon.fit();
-        socket.emit("term_resize", { cols: term.cols, rows: term.rows });
+    function switchTab(termId) {
+        activeTermId = termId;
+        if (!instances[termId]) {
+            createInstance(termId);
+            if (socket.connected) connectShell(termId, false);
+        }
+
+        Object.entries(instances).forEach(([id, inst]) => {
+            inst.wrap.style.display = id === termId ? "block" : "none";
+        });
+
+        renderTabs();
+        fitActive();
+        instances[termId]?.term.focus();
+    }
+
+    function closeTab(termId) {
+        socket.emit("term_close", { term_id: termId });
+        instances[termId]?.term.dispose();
+        instances[termId]?.wrap.remove();
+        delete instances[termId];
+
+        tabs = tabs.filter((t) => t.id !== termId);
+        saveTabs();
+        if (activeTermId === termId) {
+            switchTab(tabs[0].id);
+        } else {
+            renderTabs();
+        }
+    }
+
+    socket.on("connect", () => {
+        tabs.forEach((t) => {
+            if (!instances[t.id]) createInstance(t.id);
+            instances[t.id].term.reset();
+            connectShell(t.id, false);
+        });
+        switchTab(activeTermId);
     });
-    const termContainer = document.getElementById("standalone-terminal");
-new ResizeObserver(() => {
-    fitAddon.fit();
-    socket.emit("term_resize", { cols: term.cols, rows: term.rows });
-}).observe(termContainer);
+
+    socket.on("term_output", (msg) => {
+        const targetId = msg.term_id || activeTermId;
+        instances[targetId]?.term.write(msg.data);
+    });
+
+    document.getElementById("btn-new").addEventListener("click", () => {
+        const id = `standalone-${Date.now()}`;
+        const num = tabs.length + 1;
+        tabs.push({ id, title: `Terminal ${num}` });
+        saveTabs();
+        switchTab(id);
+    });
 
     document.getElementById("btn-restart").addEventListener("click", () => {
-        term.reset();
-        connectShell(true);
+        const inst = instances[activeTermId];
+        if (!inst) return;
+        inst.term.reset();
+        connectShell(activeTermId, true);
     });
-    document.getElementById("btn-clear").addEventListener("click", () => term.clear());
+
+    document.getElementById("btn-clear").addEventListener("click", () => {
+        instances[activeTermId]?.term.clear();
+    });
+
+    window.addEventListener("resize", fitActive);
+    new ResizeObserver(fitActive).observe(container);
+
+    // Init
+    tabs.forEach((t) => createInstance(t.id));
+    switchTab(activeTermId);
 </script>
 {% endblock %}
